@@ -21,6 +21,35 @@ from .keymap import KeyMapper, effective_vk, mac_keycode as mac_keycode
 
 RETURN_PUSH = 80  # deltas pushed into the return edge before control returns
 
+# NSActivityUserInitiated | NSActivityLatencyCritical — keeps a latency-bound
+# client out of App Nap's timer/thread throttling while it serves the host.
+_ACTIVITY_OPTIONS = 0x00FFFFFF | 0xFF00000000
+
+
+def prevent_app_nap(status: Callable[[str], None] = print):
+    """Hold an NSProcessInfo activity assertion for the client loop's life.
+
+    Returns a token with .end(), or None when the Foundation bridge is
+    unavailable — App Nap prevention is best-effort, never fatal.
+    """
+    try:
+        import Foundation
+        token = Foundation.NSProcessInfo.processInfo(
+            ).beginActivityWithOptions_reason_(
+                _ACTIVITY_OPTIONS, "PrecisionKVM low-latency input")
+    except Exception as exc:
+        status(f"Could not disable App Nap: {exc}")
+        return None
+
+    class _Activity:
+        def end(self):
+            try:
+                Foundation.NSProcessInfo.processInfo().endActivity_(token)
+            except Exception:
+                pass
+
+    return _Activity()
+
 
 class MacInjector:
     """One-thread-owned injector with explicit release on every disconnect.

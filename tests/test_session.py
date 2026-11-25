@@ -339,6 +339,38 @@ def test_injector_runtime_error_propagates_to_retry():
                         "tls": False}, status=lambda message: None)
 
 
+def test_prevent_app_nap_holds_and_releases_activity():
+    ended = []
+    token = object()
+
+    class _ProcessInfo:
+        def beginActivityWithOptions_reason_(self, options, reason):
+            assert "low-latency" in reason
+            return token
+
+        def endActivity_(self, held):
+            ended.append(held)
+
+    import types
+    import precision_kvm.mac as mac_module
+    fake = types.SimpleNamespace(
+        NSProcessInfo=types.SimpleNamespace(
+            processInfo=lambda: _ProcessInfo()))
+    with patch.dict(sys.modules, {"Foundation": fake}):
+        nap = mac_module.prevent_app_nap(lambda message: None)
+        assert nap is not None
+        nap.end()
+    assert ended == [token]
+
+
+def test_prevent_app_nap_failure_is_not_fatal():
+    messages = []
+    with patch.dict(sys.modules, {"Foundation": None}):
+        import precision_kvm.mac as mac_module
+        assert mac_module.prevent_app_nap(messages.append) is None
+    assert any("App Nap" in m for m in messages)
+
+
 def _advertised(hosts, port=24819):
     return {"name": "host", "host": hosts[0], "hosts": hosts, "port": port, "tls": True}
 

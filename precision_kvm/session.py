@@ -415,6 +415,15 @@ def run_client_forever(config: dict, stop_event=None, status=print, config_path=
     stop_event = stop_event if stop_event is not None else threading.Event()
     clipboard = None
     screen = None
+    nap = None
+    if sys.platform == "darwin":
+        # App Nap throttles occluded apps' threads by seconds — fatal to a
+        # latency-critical input path. Opt out for the loop's lifetime.
+        try:
+            from .mac import prevent_app_nap
+            nap = prevent_app_nap(status)
+        except Exception as exc:
+            status(f"Could not disable App Nap: {exc}")
     try:
         if config.get("auto"):
             # Resolve before the side-channel clients start: they snapshot the
@@ -460,6 +469,8 @@ def run_client_forever(config: dict, stop_event=None, status=print, config_path=
             if stop_event.wait(max(0.0, delay - (time.monotonic() - started))):
                 break
     finally:
+        if nap is not None:
+            nap.end()
         if screen:
             screen.stop()
         if clipboard:
