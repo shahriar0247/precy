@@ -1306,6 +1306,8 @@ class ControlPanel:
         vars_["target"].set(f"{int(cfg['fps'])} fps · {cfg['codec'].upper()}")
         if stats.get("size"):
             self.screen_stats.set(f"{stats['transport']} — decoding live")
+        elif stats.get("external_player"):
+            self.screen_stats.set("Playing in the external player window")
         elif stats.get("connected"):
             self.screen_stats.set("Screen channel connected — press Start stream")
         elif enabled:

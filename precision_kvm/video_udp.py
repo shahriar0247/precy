@@ -142,6 +142,9 @@ def decoder_command(port: int, ffmpeg: str) -> list[str]:
             "-fflags", "nobuffer", "-flags", "low_delay",
             "-probesize", "32768", "-analyzeduration", "0",
             "-i", f"udp://0.0.0.0:{port}?fifo_size=1000000&overrun_nonfatal=1",
+            # Passthrough stops ffmpeg duplicating every frame to match the
+            # stream's nominal CFR — duplicates are what drown the Tk viewer.
+            "-fps_mode", "passthrough",
             "-f", "image2pipe", "-vcodec", "ppm", "-"]
 
 

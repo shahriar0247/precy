@@ -146,6 +146,40 @@ def test_video_udp_decoder_command_low_delay():
     assert "udp://0.0.0.0:24823" in joined and "image2pipe" in joined
 
 
+def test_video_udp_decoder_command_passthrough():
+    """Without -fps_mode passthrough ffmpeg duplicates every frame to match
+    nominal CFR, doubling the PPM/PIL/Tk load."""
+    from precision_kvm import video_udp
+    cmd = video_udp.decoder_command(24823, "/usr/bin/ffmpeg")
+    out = cmd.index("-f")
+    assert cmd[out - 2:out] == ["-fps_mode", "passthrough"]
+
+
+def test_external_player_survives_channel_drop(monkeypatch):
+    """The ffplay window must not vanish on every input reconnect — its
+    lifecycle belongs to stop()/_sync_player, not _serve's finally."""
+    from unittest.mock import Mock
+    from precision_kvm import video_udp
+    from precision_kvm.screenshare import ScreenShareServer
+
+    reaped = []
+    monkeypatch.setattr(video_udp, "reap", reaped.append)
+    server = ScreenShareServer(None, None, "t" * 32, 0, status=lambda m: None)
+    player = Mock(name="ffplay")
+    server._player = player
+    channel = Mock()
+    channel.recv_binary.side_effect = EOFError("dropped")
+    import pytest
+    with pytest.raises(EOFError):
+        server._serve(channel, udp=False)
+    assert server._player is player
+    assert reaped == [None]          # decoder reaped, player untouched
+
+    server.stop()
+    assert player in reaped
+    assert server._player is None
+
+
 def test_read_ppm_parses_p6_stream():
     import io
     from precision_kvm import video_udp

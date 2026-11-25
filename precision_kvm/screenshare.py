@@ -245,6 +245,7 @@ class ScreenShareServer:
         stats = {"fps": self._fps, "mbps": 0.0, "size": None,
                  "connected": self.client_connected,
                  "transport": self._transport,
+                 "external_player": self._player is not None,
                  "age_ms": (time.monotonic() - self._last_frame_at) * 1000
                  if self._last_frame_at else None}
         self._new.clear()
@@ -326,8 +327,9 @@ class ScreenShareServer:
         finally:
             video_udp.reap(self._decoder)
             self._decoder = None
-            video_udp.reap(self._player)
-            self._player = None
+            # The external player window survives a channel drop: its
+            # lifecycle belongs to stop()/_sync_player, not this connection,
+            # so a reconnect doesn't vanish the user's video window.
 
     def _udp_decode(self):
         """ffmpeg demuxes UDP MPEG-TS → PPM frames → the viewer's poll_frame."""
