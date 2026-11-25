@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.whl binary
+*.so binary
+*.dll binary
+*.dylib binary
+*.exe binary
