@@ -11,7 +11,6 @@ import pytest
 from precision_kvm.config import load_settings
 from precision_kvm import session as session_module
 from precision_kvm.session import HostSession, run_client, run_client_forever
-from precision_kvm.transport import BackpressureError
 
 
 def test_activation_carries_settings_and_return_preserves_position():
@@ -104,13 +103,35 @@ def test_unnamed_link_claims_first_peer():
     assert link.name == "studio-mac"
 
 
-def test_overflow_restores_local_control_and_closes_connection():
+def test_emit_failure_closes_only_the_active_links_channel():
     session = HostSession(load_settings(), lambda value: None)
-    session.capture, session.channel, session.buffer = Mock(), Mock(), Mock()
-    session.buffer.put.side_effect = BackpressureError("full")
-    assert session._emit({"type": "key", "down": False}) is False
+    session.capture = Mock()
+    dead = session_module._PeerLink(Mock())
+    dead.buffer = Mock()
+    dead.buffer.put.side_effect = EOFError("gone")
+    healthy = session_module._PeerLink(Mock(), "healthy")
+    healthy.buffer = Mock()
+    session.links = [dead, healthy]
+    session.active_link = dead
+    # Legacy fields point at the most recent link — a dead link's failure
+    # must not close a different, healthy client's channel.
+    session.channel = healthy.channel
+    session.buffer = healthy.buffer
+    assert session._emit({"type": "move", "dx": 1, "dy": 1}) is False
     session.capture.return_local.assert_called_once()
-    session.channel.close.assert_called_once()
+    dead.channel.close.assert_called_once()
+    healthy.channel.close.assert_not_called()
+    healthy.buffer.put.assert_not_called()
+
+
+def test_no_active_target_drops_event_without_closing_anything():
+    session = HostSession(load_settings(), lambda value: None)
+    session.capture = Mock()
+    session.channel, session.buffer = Mock(), Mock()
+    assert session._emit({"type": "move", "dx": 1, "dy": 1}) is False
+    session.buffer.put.assert_not_called()
+    session.channel.close.assert_not_called()
+    session.capture.return_local.assert_not_called()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Accessibility gate is macOS-only")

@@ -200,16 +200,16 @@ class HostSession:
             if target is not None and target.buffer is not None:
                 target.buffer.put(event)
                 return True
-            if self.buffer:
-                self.buffer.put(event)
-                return True
+            # No active target: the event is dropped. The legacy buffer
+            # fallback used the most recently connected link — a dead link's
+            # failure must never sink input into, or close, another client.
             return False
         except Exception:
             # Hook callbacks must never wait for networking or leak exceptions.
             if self.capture:
                 self.capture.return_local()
-            if self.channel:
-                self.channel.close()
+            if self.active_link is not None and self.active_link.channel:
+                self.active_link.channel.close()
             return False
 
     def _run(self):
