@@ -175,6 +175,39 @@ def test_capture_key_emits_wire_triple(monkeypatch):
                         "down": True, "extended": True}
 
 
+def test_capture_key_repeat_forwards_as_down(monkeypatch):
+    capture, events = _capture(monkeypatch)
+    capture.active = True
+    capture._handle(None, linux_input.EV_KEY, 30, 1)   # KEY_A press
+    capture._handle(None, linux_input.EV_KEY, 30, 2)   # kernel autorepeat
+    capture._handle(None, linux_input.EV_KEY, 30, 0)   # release
+    downs = [e for e in events if e["down"]]
+    assert len(downs) == 2 and all(e["vk"] == 0x41 for e in downs)
+    assert events[-1] == {"type": "key", "vk": 0x41, "scan": 0x1E,
+                          "down": False, "extended": False}
+
+
+def test_injector_mac_layout_maps_command_to_ctrl(monkeypatch):
+    injector, device, _ = _injector(monkeypatch)
+    injector.handle({"type": "activate", "side": "left", "normalized_y": 0.5,
+                     "gain": 1.0, "keymap_preset": "option_cmd"})
+    device.calls.clear()
+    injector.handle({"type": "key", "vk": 0x5B, "scan": 0x5B,
+                     "down": True, "extended": True})
+    assert ("key", linux_input.KEY_LEFTCTRL, True) in device.calls
+    injector.handle({"type": "key", "vk": 0x5C, "scan": 0x5C,
+                     "down": True, "extended": True})
+    assert ("key", linux_input.KEY_RIGHTCTRL, True) in device.calls
+    # native preset keeps Command on the Super keys
+    injector.handle({"type": "deactivate"})
+    injector.handle({"type": "activate", "side": "left", "normalized_y": 0.5,
+                     "gain": 1.0, "keymap_preset": "native"})
+    device.calls.clear()
+    injector.handle({"type": "key", "vk": 0x5B, "scan": 0x5B,
+                     "down": True, "extended": True})
+    assert ("key", 125, True) in device.calls
+
+
 def test_capture_scroll_and_button_units(monkeypatch):
     capture, events = _capture(monkeypatch)
     capture.active = True

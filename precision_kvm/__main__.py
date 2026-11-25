@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 
 from . import __version__
@@ -87,6 +89,14 @@ def main():
             result["tkinter"] = True
             result["capture_import"] = WindowsCapture.__name__
             result["injector_import"] = WindowsInjector.__name__
+        elif sys.platform == "linux":
+            from .linux_input import UINPUT_NODE, input_devices
+            result["supported_input_platform"] = True
+            result["evdev_devices_readable"] = len(input_devices())
+            result["uinput_writable"] = os.access(UINPUT_NODE, os.W_OK)
+            result["wl_clipboard"] = bool(
+                shutil.which("wl-copy") and shutil.which("wl-paste"))
+            result["xclip"] = bool(shutil.which("xclip"))
         else:
             result["supported_input_platform"] = False
         print(json.dumps(result, indent=2))

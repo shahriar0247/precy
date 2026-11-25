@@ -20,9 +20,9 @@ if TYPE_CHECKING:
 
 from .geometry import primary
 from .linux_input import (BTN_EXTRA, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_SIDE,
-                          LINUX_KEYS, REL_HWHEEL, REL_HWHEEL_HI_RES, REL_WHEEL,
-                          REL_WHEEL_HI_RES, REL_X, REL_Y, UInputDevice,
-                          evdev_for_key, linux_monitors)
+                          KEY_LEFTCTRL, KEY_RIGHTCTRL, LINUX_KEYS, REL_HWHEEL,
+                          REL_HWHEEL_HI_RES, REL_WHEEL, REL_WHEEL_HI_RES, REL_X,
+                          REL_Y, UInputDevice, evdev_for_key, linux_monitors)
 
 _BUTTON_CODES = {"left": BTN_LEFT, "right": BTN_RIGHT, "middle": BTN_MIDDLE,
                  "x1": BTN_SIDE, "x2": BTN_EXTRA,
@@ -63,6 +63,7 @@ class LinuxInjector:
         self.scroll_invert_x = self.scroll_invert_y = False
         self.scroll_mode = "pixel"
         self.smooth_scroll = False
+        self.keymap_preset = "native"
         self.smooth_scroll_ms = 60.0
         self.smooth_scroll_hz = 120
         self._scroll_lock = threading.RLock()
@@ -122,6 +123,10 @@ class LinuxInjector:
             if self.scroll_mode not in ("pixel", "line"):
                 raise ValueError("Scroll mode must be pixel or line")
             self.smooth_scroll = bool(event.get("smooth_scroll", False))
+            # Same preset the Mac injector honours: any non-native layout means
+            # the host wants shortcut-friendly modifiers — on a Linux client
+            # that is Command (vk 0x5B/0x5C) becoming Ctrl so Cmd+C copies.
+            self.keymap_preset = event.get("keymap_preset", "native")
             self.smooth_scroll_ms = float(event.get("smooth_scroll_ms", 60))
             self.smooth_scroll_hz = int(event.get("smooth_scroll_hz", 120))
             if (not math.isfinite(self.smooth_scroll_ms)
@@ -247,8 +252,13 @@ class LinuxInjector:
 
     def _key(self, event: dict):
         self._key_t = time.monotonic()
-        code = evdev_for_key(int(event["vk"]), int(event.get("scan", 0)),
-                             bool(event.get("extended", False)))
+        vk = int(event["vk"])
+        code: int | None
+        if self.keymap_preset != "native" and vk in (0x5B, 0x5C):
+            code = KEY_LEFTCTRL if vk == 0x5B else KEY_RIGHTCTRL
+        else:
+            code = evdev_for_key(vk, int(event.get("scan", 0)),
+                                 bool(event.get("extended", False)))
         if code is None:
             return
         down = bool(event["down"])

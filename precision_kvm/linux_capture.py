@@ -237,11 +237,11 @@ class LinuxCapture:
             self._poller = selector(list(self._fd_map))
             self._ready.set()
             if self._debug:
-                for device in self._fd_map.values():
-                    print(f"[kvm-debug] device fd={device.fd} "
-                          f"name={device.name!r} pointer={device.is_pointer} "
-                          f"keyboard={device.is_keyboard} rels={sorted(device.rels)} "
-                          f"abss={sorted(device.abss)}", flush=True)
+                for dev in self._fd_map.values():
+                    print(f"[kvm-debug] device fd={dev.fd} "
+                          f"name={dev.name!r} pointer={dev.is_pointer} "
+                          f"keyboard={dev.is_keyboard} rels={sorted(dev.rels)} "
+                          f"abss={sorted(dev.abss)}", flush=True)
             # One edge mechanism only: when the compositor's InputCapture
             # portal can arm, the evdev pressure model never crosses — so
             # nothing can reach the peer before the consent dialog is
@@ -289,7 +289,10 @@ class LinuxCapture:
                 self._abs_last.pop(device.fd, None)
             elif code in _BUTTON_NAMES:
                 self._button(code, value)
-            elif value != 2:  # Kernel autorepeat (value 2) is not a new key event.
+            else:
+                # Kernel autorepeat (value 2) must forward like Windows does:
+                # the wire has no repeat event — each held-key repeat is just
+                # another down, which is what makes remote autorepeat work.
                 self._key(code, bool(value))
         elif ev_type == EV_REL:
             self._rel(code, value)
@@ -470,6 +473,9 @@ class LinuxCapture:
             return None
         # The portal's consent dialog can sit on screen a while before the
         # user approves — wait generously; evdev covers edges meanwhile.
+        if proc.stdout is None:
+            proc.kill()
+            return None
         ready = select.select([proc.stdout], [], [], 90)[0]
         if not ready or proc.stdout.readline().strip() != "READY":
             proc.kill()
