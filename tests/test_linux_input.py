@@ -175,6 +175,16 @@ def test_capture_key_emits_wire_triple(monkeypatch):
                         "down": True, "extended": True}
 
 
+def test_digit_row_maps_each_key_to_its_own_digit():
+    # Regression: the digit row used to shift every vk one place left,
+    # so typing "1" on a Linux host produced "0" on the client.
+    expected = {code: 0x30 + digit
+                for digit, code in enumerate(range(2, 12), start=1)}
+    expected[11] = 0x30
+    for code, vk in expected.items():
+        assert linux_input.evdev_key_id(code) == (vk, code, False)
+
+
 def test_capture_key_repeat_forwards_as_down(monkeypatch):
     capture, events = _capture(monkeypatch)
     capture.active = True

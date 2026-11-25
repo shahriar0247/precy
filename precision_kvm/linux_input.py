@@ -64,7 +64,8 @@ INPUT_DIR = Path("/dev/input")
 # Base AT keys keep the deliberate kernel identity: evdev code == set-1 scan.
 LINUX_KEYS: dict[int, tuple[int, int, bool]] = {
     1: (0x1B, 0x01, False),   # KEY_ESC
-    **{code: (0x30 + code - 2, code, False) for code in range(2, 12)},   # 1..0
+    **{code: (0x31 + code - 2, code, False) for code in range(2, 11)},   # 1..9
+    11: (0x30, 0x0B, False),  # KEY_0
     12: (0xBD, 0x0C, False),  # KEY_MINUS
     13: (0xBB, 0x0D, False),  # KEY_EQUAL
     14: (0x08, 0x0E, False),  # KEY_BACKSPACE
