@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.9.11
+
+- Client no longer dies permanently on non-network errors: a malformed input
+  event is ignored once (and logged) instead of taking down all three
+  channels, and other client failures retry with a 1 s→10 s backoff that
+  resets after a healthy run. The macOS Accessibility prompt is only shown on
+  the first attempt, so retries stop spamming the permission dialog.
+- Stalls no longer masquerade as disconnects: socket and TLS deadlines are
+  now 10 s (heartbeats run at 250 ms), a stalled input queue drops stale
+  mouse moves instead of closing the link, and the client closes the channel
+  itself if the host goes silent for 5 s.
+- macOS client now opts out of App Nap for the duration of the connection,
+  removing a source of multi-second thread stalls.
+- Multi-client hosts: a dead link's failed queue no longer closes a healthy
+  client's channel.
+- Renaming a screen box on the canvas no longer breaks crossing: the client
+  announces its name at connect time and links accumulate aliases instead of
+  being renamed by a late hello.
+- Screen share: the decoder no longer duplicates every frame
+  (`-fps_mode passthrough`), the external player window survives channel
+  drops, and the panel says "Playing in the external player window" instead
+  of reporting no frames.
+- The edge-return threshold is now measured in raw host counts, so a low
+  pointer gain no longer multiplies the push needed to return; configurable
+  via the `return_push` tweak (10–1000, default 80).
+- SSH deploy no longer trusts every host key: known_hosts is used and the
+  first connection asks you to confirm the key fingerprint before trusting it.
+- Reachability probes no longer spam the log with TLS handshake errors;
+  connections dropped before authentication completes are silent.
+- Forward kernel key autorepeat, map Cmd to Ctrl on Linux clients, and add
+  Linux doctor checks.
+
 ## 0.9.10
 
 - Fixed clipboard/screen clients never reaching a corrected port: they started
