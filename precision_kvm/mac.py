@@ -97,6 +97,7 @@ class MacInjector:
         self._press = 0.0            # accumulated push on the return edge
         self._press_t = 0.0
         self._press_first = 0.0      # when the current push burst began
+        self.return_push: float = RETURN_PUSH  # raw host counts, independent of gain
         self._key_t = 0.0            # last key event — typing suppresses the edge
         self.last_click = (0, 0.0, 0)
         self.source = quartz.CGEventSourceCreate(quartz.kCGEventSourceStatePrivate)
@@ -343,6 +344,9 @@ class MacInjector:
             if (not math.isfinite(self.smooth_scroll_ms) or not 10 <= self.smooth_scroll_ms <= 150
                     or not 30 <= self.smooth_scroll_hz <= 240):
                 raise ValueError("Invalid smooth scroll timing")
+            self.return_push = float(event.get("return_push",RETURN_PUSH))
+            if not math.isfinite(self.return_push) or not 10 <= self.return_push <= 1000:
+                raise ValueError("Return push must be finite and between 10 and 1000")
             if self._smooth:
                 self._smooth.stop()
                 self._smooth = None
@@ -387,14 +391,17 @@ class MacInjector:
                 # A palm-brush is 1-3 deltas in <30ms — the per-move cap and
                 # elapsed gate reject it, and typing suppresses the edge
                 # entirely so brushes while typing can never bounce you.
+                # Overshoot is post-gain; accumulate raw host counts so the
+                # return threshold means the same physical push at any gain.
+                push = min(overshoot, 50) / self.gain if self.gain > 0 else min(overshoot, 50)
                 if self._press > 0 and now - self._press_t <= 0.4:
-                    self._press += min(overshoot, 50)
+                    self._press += push
                 else:
-                    self._press, self._press_first = min(overshoot, 50), now
+                    self._press, self._press_first = push, now
             else:
                 self._press = 0.0
             self._press_t = now
-            if (self._press >= RETURN_PUSH
+            if (self._press >= self.return_push
                     and now - self._press_first >= 0.04):
                 self._press = 0.0
                 fraction = ((self.y-self.top)/max(1,self.height-1) if self.side in ("left","right")

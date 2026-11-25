@@ -199,7 +199,8 @@ class HostSession:
                 for name in ("scroll_gain_x", "scroll_gain_y", "scroll_invert_x", "scroll_invert_y",
                              "scroll_mode", "keymap", "keymap_preset", "smooth_scroll",
                              "smooth_scroll_ms", "smooth_scroll_hz", "windows_home_end",
-                             "windows_word_nav", "win_mouse_accel_off", "win_lock_on_return"):
+                             "windows_word_nav", "win_mouse_accel_off", "win_lock_on_return",
+                             "return_push"):
                     if name in self.settings:
                         event[name] = self.settings[name]
                 link = self._link_for(str(event.get("peer") or ""))
@@ -418,7 +419,11 @@ class HostSession:
             if self.active_link is link:
                 self.active_link = None
         elif kind == "hello":
-            link.name = str(event.get("name") or link.name)
+            name = str(event.get("name") or "")
+            if name:
+                link.aliases.add(name)
+                if not link.name:
+                    link.name = name
         elif kind == "ping" and link.buffer is not None:
             link.buffer.put({"type": "pong", "stamp": event["stamp"]})
         elif kind == "rtt":

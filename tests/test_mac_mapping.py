@@ -268,6 +268,29 @@ class MappingTests(unittest.TestCase):
             self.injector.close()
             engine.return_value.stop.assert_called_once()
 
+    def test_return_push_is_raw_counts_regardless_of_gain(self):
+        from unittest.mock import patch
+        from precision_kvm import mac as mac_module
+        clock = [1.0]
+        with patch.object(mac_module.time, "monotonic", lambda: clock[0]):
+            self.injector.handle({"type":"activate","normalized_y":0.5,"gain":0.4})
+            self.assertEqual(self.injector.gain,0.4)
+            # 80 raw counts of push must return — before the fix the post-gain
+            # accumulation needed 200 raw counts at gain 0.4.
+            for _ in range(2):
+                clock[0] += 0.05
+                self.injector.handle({"type":"move","dx":50,"dy":0})
+            self.assertFalse(self.injector.active)
+            self.assertEqual(self.returns,[{"type":"return","normalized_y":0.5}])
+
+    def test_return_push_validates_like_other_activate_tweaks(self):
+        with self.assertRaises(ValueError):
+            self.injector.handle({"type":"activate","normalized_y":0.5,
+                                  "return_push":3})
+        self.injector.handle({"type":"activate","normalized_y":0.5,
+                              "return_push":120})
+        self.assertEqual(self.injector.return_push,120)
+
 
 if __name__ == "__main__":
     unittest.main()
