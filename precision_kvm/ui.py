@@ -9,7 +9,7 @@ import subprocess
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
 
 try:
@@ -766,9 +766,28 @@ class ControlPanel:
         try:
             deploy.deploy(target, ssh_port, settings, status,
                           password=password, ask_password=self._ask_password,
-                          install=install)
+                          install=install,
+                          confirm_host_key=self._confirm_host_key)
         except Exception as exc:
             status(f"SSH install failed: {exc}")
+
+    def _confirm_host_key(self, host, key_type, fingerprint):
+        """Runs on the deploy worker; asks on the Tk thread and waits."""
+        answer = {"trust": False}
+        ready = threading.Event()
+
+        def ask():
+            answer["trust"] = messagebox.askyesno(
+                "Trust this machine?",
+                f"First connection to {host}. "
+                f"Key fingerprint {fingerprint}. "
+                "Trust this machine?",
+                parent=self.root)
+            ready.set()
+
+        self.root.after(0, ask)
+        ready.wait()
+        return answer["trust"]
 
     def _ask_password(self, prompt):
         """Runs on the deploy worker; asks on the Tk thread and waits."""

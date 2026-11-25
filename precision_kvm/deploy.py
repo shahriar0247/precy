@@ -7,9 +7,12 @@ connects back to this host.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 import socket
+from pathlib import Path
 from typing import Callable
 
 from . import __version__
@@ -138,17 +141,54 @@ def _exec(ssh, command: str, status: Callable[[str], None], stdin: str | None = 
     return out
 
 
+class _TrustOnConfirm:
+    """paramiko MissingHostKeyPolicy duck-type: trust-on-first-use, gated by an
+    explicit user confirmation instead of blindly adding every key."""
+    def __init__(self,
+                 confirm: Callable[[str, str, str], bool] | None,
+                 known_hosts: Path):
+        self.confirm, self.known_hosts = confirm, known_hosts
+
+    def missing_host_key(self, client, hostname: str, key) -> None:
+        # OpenSSH format: SHA256 over the raw key blob, base64, no padding.
+        digest = hashlib.sha256(key.asbytes()).digest()
+        fingerprint = ("SHA256:"
+                       + base64.b64encode(digest).decode("ascii").rstrip("="))
+        if not self.confirm or not self.confirm(
+                hostname, key.get_name(), fingerprint):
+            raise RuntimeError("Host key not trusted")
+        client.get_host_keys().add(hostname, key.get_name(), key)
+        try:
+            self.known_hosts.parent.mkdir(parents=True, exist_ok=True)
+            client.save_host_keys(str(self.known_hosts))
+        except OSError:
+            pass
+
+
 def _connect(target: str, port: int, password: str | None,
              ask_password: Callable[[str], str | None] | None,
-             status: Callable[[str], None]):
+             status: Callable[[str], None],
+             confirm_host_key: Callable[[str, str, str], bool] | None = None):
     try:
         import paramiko
     except ImportError:
         raise RuntimeError("SSH deploy needs paramiko — install it with: pip install paramiko")
     user, host = parse_target(target)
     status(f"Connecting to {target}…")
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    known_hosts = Path.home() / ".ssh" / "known_hosts"
+
+    def open_client():
+        ssh = paramiko.SSHClient()
+        ssh.load_system_host_keys()
+        try:
+            ssh.load_host_keys(str(known_hosts))
+        except OSError:
+            pass  # first deploy on this machine — the TOFU prompt covers it
+        ssh.set_missing_host_key_policy(
+            _TrustOnConfirm(confirm_host_key, known_hosts))
+        return ssh
+
+    ssh = open_client()
     try:
         ssh.connect(host, port=port, username=user, timeout=12, banner_timeout=12,
                     auth_timeout=12, look_for_keys=True, allow_agent=True,
@@ -159,8 +199,7 @@ def _connect(target: str, port: int, password: str | None,
         retry = ask_password(f"Password for {target} (keys were not accepted)")
         if not retry:
             raise RuntimeError("SSH login cancelled — no password given")
-        ssh = paramiko.SSHClient()
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh = open_client()
         ssh.connect(host, port=port, username=user, timeout=12, banner_timeout=12,
                     auth_timeout=12, look_for_keys=False, allow_agent=False,
                     password=retry)
@@ -186,11 +225,13 @@ def _noop(_line: str) -> None:
 def deploy(target: str, ssh_port: int, settings: dict, status: Callable[[str], None],
            password: str | None = None,
            ask_password: Callable[[str], str | None] | None = None,
-           install: bool = True) -> None:
+           install: bool = True,
+           confirm_host_key: Callable[[str, str, str], bool] | None = None) -> None:
     """Start a PrecisionKVM client on `user@host`, installing/upgrading it first
     when `install` is set. With install=False it only (re)writes pairing and
     launches — plain connect, no downloads."""
-    ssh, _user, host = _connect(target, ssh_port, password, ask_password, status)
+    ssh, _user, host = _connect(target, ssh_port, password, ask_password, status,
+                              confirm_host_key)
     try:
         os_name, arch = _detect(ssh)
         label = "macOS" if os_name == "darwin" else "Windows"

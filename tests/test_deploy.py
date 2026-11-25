@@ -51,3 +51,50 @@ def test_remote_older_than_local_needs_upgrade():
     remote = deploy.version_tuple("0.7.0")
     current = deploy.version_tuple(__version__)
     assert remote < current  # the bundled build should outrank the last release
+
+
+def _fake_key(blob=b"key-blob", name="ssh-ed25519"):
+    from unittest.mock import Mock
+    key = Mock()
+    key.asbytes.return_value = blob
+    key.get_name.return_value = name
+    return key
+
+
+def test_missing_host_key_without_confirm_callback_is_rejected(tmp_path):
+    from unittest.mock import Mock
+    policy = deploy._TrustOnConfirm(None, tmp_path / "known_hosts")
+    with pytest.raises(RuntimeError, match="not trusted"):
+        policy.missing_host_key(Mock(), "mac.local", _fake_key())
+
+
+def test_missing_host_key_declined_is_rejected(tmp_path):
+    from unittest.mock import Mock
+    policy = deploy._TrustOnConfirm(lambda host, kind, fp: False,
+                                  tmp_path / "known_hosts")
+    with pytest.raises(RuntimeError, match="not trusted"):
+        policy.missing_host_key(Mock(), "mac.local", _fake_key())
+
+
+def test_missing_host_key_confirmed_is_added_and_saved(tmp_path):
+    import base64
+    import hashlib
+    from unittest.mock import Mock
+    seen = {}
+    known_hosts = tmp_path / ".ssh" / "known_hosts"
+
+    def confirm(host, kind, fingerprint):
+        seen.update(host=host, kind=kind, fingerprint=fingerprint)
+        return True
+
+    client = Mock()
+    key = _fake_key()
+    policy = deploy._TrustOnConfirm(confirm, known_hosts)
+    policy.missing_host_key(client, "mac.local", key)
+    client.get_host_keys().add.assert_called_once_with(
+        "mac.local", "ssh-ed25519", key)
+    client.save_host_keys.assert_called_once_with(str(known_hosts))
+    expected = ("SHA256:" + base64.b64encode(
+        hashlib.sha256(b"key-blob").digest()).decode().rstrip("="))
+    assert seen == {"host": "mac.local", "kind": "ssh-ed25519",
+                    "fingerprint": expected}
