@@ -615,7 +615,22 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
                     channel.close()
                     break
 
-        for target in (write, heartbeat):
+        # The host emits a batch (empty or not) every ~0.25 s; 5 s of silence
+        # means the channel is dead even if TCP hasn't noticed yet — mirror
+        # the host-side watchdog and close it so the retry loop runs.
+        last_rx = time.monotonic()
+
+        def on_message(_message):
+            nonlocal last_rx
+            last_rx = time.monotonic()
+
+        def watch_silence():
+            while not stopped.wait(1.0):
+                if time.monotonic() - last_rx > 5.0:
+                    channel.close()
+                    return
+
+        for target in (write, heartbeat, watch_silence):
             worker = threading.Thread(target=target, daemon=True)
             worker.start()
             workers.append(worker)
@@ -624,7 +639,8 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
             worker.start()
             workers.append(worker)
         status("Connected. Ctrl+Alt+F12 returns locally; hold Esc to stop the PC host.")
-        Receiver(channel, receive, injector.release_all).run()
+        Receiver(channel, receive, injector.release_all,
+                 on_message=on_message).run()
     finally:
         stopped.set()
         injector.release_all()

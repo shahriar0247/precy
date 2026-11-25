@@ -35,6 +35,7 @@ class Metrics:
     coalesced_moves: int = 0
     queue_high_water: int = 0
     max_queue_ms: float = 0.0
+    dropped_stale_moves: int = 0
 
 
 class _WindowsWake:
@@ -93,7 +94,10 @@ class FramedSocket:
         if sock.family in (socket.AF_INET, socket.AF_INET6):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
-        sock.setblocking(False) if self._tls else sock.settimeout(2.0)
+        # Idle-read deadline only: heartbeats run at 250 ms, so 10 s of
+        # silence means the peer is truly gone — brief thread stalls must
+        # not be turned into disconnects.
+        sock.setblocking(False) if self._tls else sock.settimeout(10.0)
 
     def _tls_call(self, operation, value):
         """Serialize SSL state calls, waiting outside the lock for duplex traffic.
@@ -101,7 +105,7 @@ class FramedSocket:
         SSL objects have mutable shared state. A blocking SSL_read concurrent with
         SSL_write can race; nonblocking operations hold the lock only briefly.
         """
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 10
         while True:
             with self._io_lock:
                 try:
@@ -304,7 +308,9 @@ class EventBuffer:
     """Coalesce adjacent relative moves, preserving distance and discrete ordering.
 
     The writer samples at the configured maximum rate. Discrete events wake it
-    immediately. Overflow or an aged queue fails closed rather than dropping keys.
+    immediately. A stall drops stale relative moves — worthless when replayed
+    late — while discrete events still flow; only a stale discrete event or
+    discrete overflow disconnects, since losing a key release is worse.
     """
     def __init__(self, rate_hz: int = 120, max_events: int = 256, max_age_ms: float = 100):
         if not 30 <= rate_hz <= 1000 or max_events < 2 or max_age_ms <= 0:
@@ -341,6 +347,18 @@ class EventBuffer:
                 self.metrics.coalesced_moves += 1
             else:
                 if len(self._items) >= self.max_events:
+                    if event.get("type") == "move":
+                        # Moves almost always merge into the previous one; a
+                        # full queue here is all discrete events, so drop the
+                        # stalest queued move instead of the link.
+                        for index, (stamp, queued) in enumerate(self._items):
+                            if queued.get("type") == "move":
+                                self._items[index] = (stamp, dict(event))
+                                break
+                        else:
+                            self.metrics.dropped_stale_moves += 1
+                        self._notify()
+                        return
                     self._closed = True
                     self._items.clear()
                     self._notify()
@@ -366,9 +384,24 @@ class EventBuffer:
                     age = (now - self._items[0][0]) * 1000
                     self.metrics.max_queue_ms = max(self.metrics.max_queue_ms, age)
                     if age > self.max_age_ms:
-                        self._closed = True
-                        self._items.clear()
-                        raise BackpressureError("Input queue exceeded latency limit")
+                        # A sender/receiver stall must not become a disconnect:
+                        # drop only the stale relative moves. Discrete events
+                        # are still delivered — a late key-down beats a lost
+                        # key release — unless the oldest discrete event is
+                        # far beyond any reasonable stall.
+                        kept: deque[tuple[float, dict]] = deque()
+                        for stamp, item in self._items:
+                            if (item.get("type") == "move"
+                                    and (now - stamp) * 1000 > self.max_age_ms):
+                                self.metrics.dropped_stale_moves += 1
+                            else:
+                                kept.append((stamp, item))
+                        self._items = kept
+                        if (self._items
+                                and (now - self._items[0][0]) * 1000 > 2000):
+                            self._closed = True
+                            self._items.clear()
+                            raise BackpressureError("Input queue exceeded latency limit")
                     discrete = any(item[1].get("type") != "move" for item in self._items)
                     due = self._next_due
                     if discrete or now >= due:
@@ -434,8 +467,10 @@ class Sender:
 
 
 class Receiver:
-    def __init__(self, channel: FramedSocket, on_event: Callable[[dict], None], on_disconnect: Callable[[], None] = lambda: None):
+    def __init__(self, channel: FramedSocket, on_event: Callable[[dict], None], on_disconnect: Callable[[], None] = lambda: None,
+                 on_message: Callable[[dict], None] | None = None):
         self.channel, self.on_event, self.on_disconnect = channel, on_event, on_disconnect
+        self.on_message = on_message  # per batch, including empty heartbeats
         self.metrics = Metrics()
         self._stop = threading.Event()
 
@@ -444,6 +479,8 @@ class Receiver:
         try:
             while not self._stop.is_set():
                 message = self.channel.recv()
+                if self.on_message:
+                    self.on_message(message)
                 events = message.get("events")
                 if message.get("type") != "events" or message.get("seq") != expected or not isinstance(events, list) or len(events) > 256 or any(not isinstance(event, dict) for event in events):
                     raise ProtocolError("Invalid input batch")

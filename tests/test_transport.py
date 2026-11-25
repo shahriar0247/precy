@@ -79,12 +79,74 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(EOFError):
             buffer.next_batch()
 
-    def test_stale_queue_fails_closed(self):
+    def test_stall_drops_stale_moves_but_keeps_discrete(self):
         buffer = EventBuffer(max_age_ms=1)
+        self.addCleanup(buffer.close)
+        buffer.put({"type": "key", "down": True})
         buffer.put({"type": "move", "dx": 1, "dy": 0})
         time.sleep(.005)
+        buffer.put({"type": "key", "down": False})
+        self.assertEqual(buffer.next_batch(), [
+            {"type": "key", "down": True},
+            {"type": "key", "down": False},
+        ])
+        self.assertEqual(buffer.metrics.dropped_stale_moves, 1)
+
+    def test_stale_moves_alone_never_close_the_link(self):
+        buffer = EventBuffer(rate_hz=1000, max_age_ms=1)
+        self.addCleanup(buffer.close)
+        with patch("precision_kvm.transport.time.perf_counter", return_value=100):
+            buffer.put({"type": "move", "dx": 1, "dy": 0})
+        with patch("precision_kvm.transport.time.perf_counter", return_value=100.005):
+            self.assertEqual(buffer.next_batch(timeout=0), [])
+        with patch("precision_kvm.transport.time.perf_counter", return_value=100.006):
+            buffer.put({"type": "move", "dx": 2, "dy": 2})
+            self.assertEqual(buffer.next_batch(),
+                             [{"type": "move", "dx": 2, "dy": 2}])
+
+    def test_stale_discrete_event_fails_closed(self):
+        buffer = EventBuffer(max_age_ms=1)
+        self.addCleanup(buffer.close)
+        with patch("precision_kvm.transport.time.perf_counter", return_value=100):
+            buffer.put({"type": "key", "down": True})
+        with patch("precision_kvm.transport.time.perf_counter", return_value=102.5):
+            with self.assertRaises(BackpressureError):
+                buffer.next_batch()
+
+    def test_recent_discrete_event_survives_stale_moves(self):
+        buffer = EventBuffer(max_age_ms=1)
+        self.addCleanup(buffer.close)
+        with patch("precision_kvm.transport.time.perf_counter", return_value=100):
+            buffer.put({"type": "move", "dx": 1, "dy": 0})
+        with patch("precision_kvm.transport.time.perf_counter", return_value=100.05):
+            buffer.put({"type": "key", "down": True})
+        with patch("precision_kvm.transport.time.perf_counter", return_value=100.06):
+            self.assertEqual(buffer.next_batch(), [{"type": "key", "down": True}])
+        self.assertEqual(buffer.metrics.dropped_stale_moves, 1)
+
+    def test_overflow_move_replaces_queued_move_not_link(self):
+        buffer = EventBuffer(max_events=2)
+        self.addCleanup(buffer.close)
+        buffer.put({"type": "move", "dx": 1, "dy": 0})
+        buffer.put({"type": "key", "down": True})
+        # Full, and the incoming move cannot merge onto a key — replace the
+        # stalest queued move rather than disconnecting.
+        buffer.put({"type": "move", "dx": 9, "dy": 9})
+        self.assertEqual(buffer.next_batch(), [
+            {"type": "move", "dx": 9, "dy": 9},
+            {"type": "key", "down": True},
+        ])
+
+    def test_overflow_discrete_still_fails_closed(self):
+        buffer = EventBuffer(max_events=2)
+        self.addCleanup(buffer.close)
+        buffer.put({"type": "key", "down": True})
+        buffer.put({"type": "key", "down": False})
+        # An all-discrete full queue drops an incoming move, not the link.
+        buffer.put({"type": "move", "dx": 1, "dy": 0})
+        self.assertEqual(buffer.metrics.dropped_stale_moves, 1)
         with self.assertRaises(BackpressureError):
-            buffer.next_batch()
+            buffer.put({"type": "key"})
 
     def test_discrete_event_bypasses_motion_throttle(self):
         buffer = EventBuffer(rate_hz=30)
