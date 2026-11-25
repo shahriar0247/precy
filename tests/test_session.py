@@ -82,11 +82,13 @@ def test_multi_peer_routing_targets_named_link():
 
 
 def test_crossing_into_unclaimed_peer_does_not_steal_other_link():
-    session = HostSession(load_settings(), lambda value: None)
+    peers = {"mac": {"x": 0, "y": 0, "w": 100, "h": 100},
+             "tv": {"x": 0, "y": 0, "w": 100, "h": 100}}
+    session = HostSession(dict(load_settings(), peers=peers), lambda value: None)
     mac = session_module._PeerLink(Mock(), "mac")
     mac.buffer = Mock()
     session.links = [mac]
-    # "tv" has no client; "mac" must not be claimed by it
+    # "tv" has no client; the link bound to the "mac" box must not take it
     assert session._emit({"type": "activate", "peer": "tv"}) is False
     assert mac.name == "mac"
     assert session.active_link is None
@@ -99,8 +101,52 @@ def test_unnamed_link_claims_first_peer():
     session.links = [link]
     assert session._emit({"type": "activate", "peer": "mac"}) is True
     assert link.name == "mac"
+    assert "mac" in link.aliases
     session._control(link, {"type": "hello", "name": "studio-mac"})
-    assert link.name == "studio-mac"
+    # The claim survives: hello adds an alias, never rewrites the bound name.
+    assert link.name == "mac"
+    assert link.aliases == {"mac", "studio-mac"}
+
+
+def test_renamed_box_routes_to_single_unbound_client():
+    peers = {"mac": {"x": 0, "y": 0, "w": 100, "h": 100}}
+    session = HostSession(dict(load_settings(), peers=peers), lambda value: None)
+    link = session_module._PeerLink(Mock(), "studio-mac")
+    link.buffer = Mock()
+    session.links = [link]
+    # The hello hostname needn't equal the box name — a lone client claims
+    # whichever box is crossed.
+    assert session._emit({"type": "activate", "peer": "mac"}) is True
+    assert session.active_link is link
+    assert "mac" in link.aliases
+
+
+def test_hello_after_claim_keeps_routing():
+    peers = {"mac": {"x": 0, "y": 0, "w": 100, "h": 100}}
+    session = HostSession(dict(load_settings(), peers=peers), lambda value: None)
+    link = session_module._PeerLink(Mock())
+    link.buffer = Mock()
+    session.links = [link]
+    assert session._emit({"type": "activate", "peer": "mac"}) is True
+    session._emit({"type": "deactivate"})
+    # A late hello must not strip the claimed box name from the link.
+    session._control(link, {"type": "hello", "name": "studio-mac"})
+    assert session._emit({"type": "activate", "peer": "mac"}) is True
+    assert session.active_link is link
+
+
+def test_two_clients_claim_only_the_unbound_link():
+    peers = {"mac": {"x": 0, "y": 0, "w": 100, "h": 100},
+             "linux": {"x": 0, "y": 0, "w": 100, "h": 100}}
+    session = HostSession(dict(load_settings(), peers=peers), lambda value: None)
+    mac = session_module._PeerLink(Mock(), "studio-mac")
+    mac.buffer = Mock()
+    linux = session_module._PeerLink(Mock(), "linux")
+    linux.buffer = Mock()
+    session.links = [mac, linux]
+    assert session._emit({"type": "activate", "peer": "mac"}) is True
+    assert session.active_link is mac
+    linux.buffer.put.assert_not_called()
 
 
 def test_emit_failure_closes_only_the_active_links_channel():
@@ -358,6 +404,23 @@ def test_injector_runtime_error_propagates_to_retry():
         with pytest.raises(RuntimeError, match="CG refused"):
             run_client({"host": "h", "port": 1, "token": "t" * 32,
                         "tls": False}, status=lambda message: None)
+
+
+def test_client_ready_announces_name_before_hello():
+    injector = _FakeInjector()
+    batches = [{"type": "events", "seq": 0, "events": []}]
+    import precision_kvm.linux_inject
+    with patch.object(precision_kvm.linux_inject, "LinuxInjector",
+                      lambda **kwargs: injector), \
+         patch("precision_kvm.session.connect") as connect, \
+         patch("precision_kvm.session.authenticate", return_value=None):
+        connect.return_value = _FakeChannel(batches)
+        with pytest.raises(EOFError):
+            run_client({"host": "h", "port": 1, "token": "t" * 32,
+                        "tls": False, "name": "studio-mac"},
+                       status=lambda message: None)
+    ready = connect.return_value.sent[0]
+    assert ready["type"] == "client_ready" and ready["name"] == "studio-mac"
 
 
 def test_prevent_app_nap_holds_and_releases_activity():

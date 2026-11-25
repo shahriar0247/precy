@@ -26,12 +26,19 @@ if TYPE_CHECKING:
 
 class _PeerLink:
     """One live client connection, bound to a named layout peer."""
-    __slots__ = ("channel", "sender", "buffer", "name", "worker", "addr",
-                 "last_rx")
+    __slots__ = ("channel", "sender", "buffer", "name", "aliases", "worker",
+                 "addr", "last_rx")
 
     def __init__(self, channel, name=""):
         self.channel = channel
         self.name = str(name or "")
+        # Every label this link answers to: the client_ready/hello hostname
+        # plus any layout box a crossing has claimed it for. Routing must
+        # survive a canvas rename, so later names accumulate rather than
+        # replace.
+        self.aliases: set[str] = set()
+        if self.name:
+            self.aliases.add(self.name)
         self.sender: Sender | None = None
         self.buffer: EventBuffer | None = None
         self.worker: threading.Thread | None = None
@@ -156,18 +163,26 @@ class HostSession:
             self.channel.close()
 
     def _link_for(self, peer_name: str) -> _PeerLink | None:
-        """Route to the named peer's link; an unnamed link claims the peer."""
+        """Route to the named peer's link; an unclaimed link claims the peer."""
         with self._links_lock:
             for link in self.links:
                 # Clients hello with their hostname, which rarely equals the
                 # layout key — a peer configured by address must match the
                 # link's remote address, or crossings are silently dropped.
-                if link.name == peer_name or (peer_name and link.addr == peer_name):
+                if (link.name == peer_name or peer_name in link.aliases
+                        or (peer_name and link.addr == peer_name)):
                     return link
-            for link in self.links:
+            # No match: a single link not already bound to a different layout
+            # box may claim this one — renamed boxes keep routing.
+            layout = set(self.settings.get("peers") or {}) - {peer_name}
+            unclaimed = [link for link in self.links
+                         if not ((link.aliases | {link.name}) - {""}) & layout]
+            if len(unclaimed) == 1:
+                link = unclaimed[0]
+                link.aliases.add(peer_name)
                 if not link.name:
                     link.name = peer_name
-                    return link
+                return link
         return None
 
     def _emit(self, event):
@@ -576,7 +591,8 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
         authenticate(channel, config["token"], server=False)
         if stop_event is not None and stop_event.is_set():
             return
-        channel.send({"type": "client_ready", "version": 1})
+        channel.send({"type": "client_ready", "version": 1,
+                      "name": config.get("name") or socket.gethostname()})
         sender = Sender(channel, buffer)
         buffer.put({"type": "hello", "name": config.get("name") or socket.gethostname()})
 
@@ -607,7 +623,8 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
                                "scroll_invert_x", "scroll_invert_y", "scroll_mode",
                                "smooth_scroll", "smooth_scroll_ms", "smooth_scroll_hz",
                                "windows_home_end", "windows_word_nav",
-                               "win_mouse_accel_off", "win_lock_on_return")
+                               "win_mouse_accel_off", "win_lock_on_return",
+                               "return_push")
                     if isinstance(tweaks, dict):
                         event = dict(event, **{name: tweaks[name] for name in allowed if name in tweaks})
                 try:
