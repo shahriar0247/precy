@@ -431,12 +431,16 @@ def run_client_forever(config: dict, stop_event=None, status=print, config_path=
                 status=lambda message: status(f"Screen: {message}"))
             screen.start()
         last_resolve = time.monotonic()
+        backoff = 1.0
+        first_attempt = True
         while not stop_event.is_set():
             started = time.monotonic()
+            delay = 1.0
             try:
                 run_client(config, connect_timeout=0.8, stop_event=stop_event,
                            status=status, config_path=config_path,
-                           on_cross=clipboard.sync_now if clipboard else None)
+                           on_cross=clipboard.sync_now if clipboard else None,
+                           prompt_accessibility=first_attempt)
             except (OSError, EOFError, ProtocolError, BackpressureError) as exc:
                 status(f"Server unavailable / disconnected ({type(exc).__name__}); retrying every second")
                 # Re-resolve at most once a minute — mDNS probes are expensive
@@ -444,7 +448,16 @@ def run_client_forever(config: dict, stop_event=None, status=print, config_path=
                 if config.get("auto") and time.monotonic() - last_resolve > 60:
                     last_resolve = time.monotonic()
                     _resolve_host(config, status)
-            if stop_event.wait(max(0.0, 1.0 - (time.monotonic() - started))):
+            except Exception as exc:
+                # A malformed event or injector failure must not end the
+                # client permanently — back off and retry like a drop does.
+                status(f"Client error ({type(exc).__name__}: {exc}); retrying")
+                if time.monotonic() - started >= 10:
+                    backoff = 1.0  # a run that stayed up >=10s resets the backoff
+                delay = backoff
+                backoff = min(backoff * 2, 10.0)
+            first_attempt = False
+            if stop_event.wait(max(0.0, delay - (time.monotonic() - started))):
                 break
     finally:
         if screen:
@@ -499,13 +512,14 @@ def _reachable(host: str, port: int, timeout: float = 0.6) -> bool:
 
 
 def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
-               config_path=None, on_cross=None):
+               config_path=None, on_cross=None, prompt_accessibility: bool = True):
     if sys.platform == "darwin":
         from .mac import MacInjector as Injector
         # Poll rather than fail instantly: TCC can report a fresh grant a beat
         # late, and an instant exit under launchd means a respawn loop that
         # keeps dropping the link — dropping the user back to the host.
-        trusted = Injector.accessibility_available(prompt=True)
+        # Only the first attempt may prompt: retry loops must not spam TCC.
+        trusted = Injector.accessibility_available(prompt=prompt_accessibility)
         for _ in range(15):
             if trusted:
                 break
@@ -568,6 +582,8 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
                 except Exception:
                     break
 
+        ignored_events: set[tuple[str, str]] = set()
+
         def receive(event):
             if event.get("type") == "pong":
                 buffer.put({"type": "rtt", "ms": (time.perf_counter() - event["stamp"]) * 1000})
@@ -583,7 +599,15 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
                                "win_mouse_accel_off", "win_lock_on_return")
                     if isinstance(tweaks, dict):
                         event = dict(event, **{name: tweaks[name] for name in allowed if name in tweaks})
-                injector.handle(event)
+                try:
+                    injector.handle(event)
+                except (ValueError, KeyError, TypeError) as exc:
+                    # One malformed event must not kill the client loop —
+                    # report each distinct failure once and keep going.
+                    marker = (type(exc).__name__, str(exc))
+                    if marker not in ignored_events:
+                        ignored_events.add(marker)
+                        status(f"Ignored invalid input event: {exc}")
 
         def watch_stop():
             while not stopped.wait(0.05):

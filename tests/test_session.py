@@ -203,11 +203,140 @@ def test_reconnect_retries_every_second_and_stops_cleanly():
     assert connect.call_args.kwargs["connect_timeout"] == 0.8
 
 
-def test_reconnect_does_not_hide_permission_errors():
-    import pytest
-    with patch("precision_kvm.session.run_client", side_effect=RuntimeError("Accessibility required")):
-        with pytest.raises(RuntimeError, match="Accessibility"):
-            run_client_forever({})
+def test_non_network_client_errors_retry_with_backoff():
+    stop = session_module.threading.Event()
+    attempts = []
+
+    def fake_run(config, **kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 3:
+            stop.set()
+        raise RuntimeError("Accessibility required")
+
+    messages = []
+    with patch("precision_kvm.session.run_client", side_effect=fake_run):
+        run_client_forever({}, stop, messages.append)
+    assert len(attempts) == 3
+    assert any("Client error (RuntimeError" in m for m in messages)
+    # Only the first attempt may raise the TCC prompt; retries must not spam it.
+    assert attempts[0]["prompt_accessibility"] is True
+    assert all(a["prompt_accessibility"] is False for a in attempts[1:])
+
+
+def test_non_network_backoff_grows_then_resets_after_healthy_run():
+    stop = session_module.threading.Event()
+    clock = [0.0]
+
+    def monotonic():
+        return clock[0]
+
+    calls = [0]
+
+    def fake_run(config, **kwargs):
+        calls[0] += 1
+        if calls[0] >= 4:
+            clock[0] += 20      # a healthy run: stayed connected >=10 s
+        if calls[0] >= 5:
+            stop.set()
+        raise RuntimeError("boom")
+
+    waits = []
+    original_wait = stop.wait
+
+    def spy_wait(seconds):
+        waits.append(seconds)
+        return original_wait(min(seconds, 0.001))
+
+    stop.wait = spy_wait
+    with patch("precision_kvm.session.run_client", side_effect=fake_run), \
+         patch("precision_kvm.session.time.monotonic", monotonic):
+        run_client_forever({}, stop, lambda message: None)
+    # 1s, 2s, 4s backoff; a >=10 s run resets, so the retry after it is
+    # immediate (the delay is fully covered by the connected time).
+    assert waits[0] < waits[1] < waits[2]
+    assert waits[3] == 0
+    assert waits[4] <= 1.0 + 0.001
+
+
+class _FakeChannel:
+    """Minimal FramedSocket stand-in feeding a scripted message list."""
+    def __init__(self, messages):
+        self._messages = iter(messages)
+        self.sent = []
+        self.closed = False
+        self.max_frame = 64 * 1024
+
+    def send(self, message):
+        self.sent.append(message)
+
+    def recv(self):
+        try:
+            return next(self._messages)
+        except StopIteration:
+            raise EOFError("Peer disconnected")
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeInjector:
+    def __init__(self, on_return=None, **kwargs):
+        self.handled = []
+        self.errors = {}
+        self.released = False
+
+    def handle(self, event):
+        error = self.errors.get(event.get("type"))
+        self.handled.append(event)
+        if error:
+            raise error
+
+    def release_all(self):
+        self.released = True
+
+    def close(self):
+        pass
+
+
+def test_invalid_input_event_is_logged_once_and_loop_continues():
+    injector = _FakeInjector()
+    injector.errors["bad"] = ValueError("out of range")
+    messages = []
+    batches = [
+        {"type": "events", "seq": 0,
+         "events": [{"type": "key", "vk": 1, "down": True}, {"type": "bad"}]},
+        {"type": "events", "seq": 1, "events": [{"type": "bad"}]},
+        {"type": "events", "seq": 2,
+         "events": [{"type": "key", "vk": 1, "down": False}]},
+    ]
+    import precision_kvm.linux_inject
+    with patch.object(precision_kvm.linux_inject, "LinuxInjector",
+                      lambda **kwargs: injector), \
+         patch("precision_kvm.session.connect") as connect, \
+         patch("precision_kvm.session.authenticate", return_value=None):
+        connect.return_value = _FakeChannel(batches)
+        with pytest.raises(EOFError):
+            run_client({"host": "h", "port": 1, "token": "t" * 32,
+                        "tls": False}, status=messages.append)
+    handled = [e["type"] for e in injector.handled]
+    assert handled == ["key", "bad", "bad", "key"]
+    assert sum("Ignored invalid input event" in m for m in messages) == 1
+
+
+def test_injector_runtime_error_propagates_to_retry():
+    injector = _FakeInjector()
+    injector.errors["key"] = RuntimeError("CG refused the event")
+    batches = [{"type": "events", "seq": 0,
+                "events": [{"type": "key", "vk": 1, "down": True}]}]
+    import precision_kvm.linux_inject
+    with patch.object(precision_kvm.linux_inject, "LinuxInjector",
+                      lambda **kwargs: injector), \
+         patch("precision_kvm.session.connect") as connect, \
+         patch("precision_kvm.session.authenticate", return_value=None):
+        connect.return_value = _FakeChannel(batches)
+        with pytest.raises(RuntimeError, match="CG refused"):
+            run_client({"host": "h", "port": 1, "token": "t" * 32,
+                        "tls": False}, status=lambda message: None)
 
 
 def _advertised(hosts, port=24819):
