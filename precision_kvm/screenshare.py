@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import re
 import socket
+import ssl
 import sys
 import tempfile
 import threading
@@ -269,7 +270,12 @@ class ScreenShareServer:
                 try:
                     self.channel = self.listener.accept()
                     self.channel.max_frame = SCREEN_MAX_FRAME
-                    authenticate(self.channel, self.token, server=True)
+                    try:
+                        authenticate(self.channel, self.token, server=True)
+                    except (ssl.SSLEOFError, EOFError):
+                        # Reachability probes drop before auth completes —
+                        # silent, not a real screen share failure.
+                        continue
                     offer_udp = video_udp.can_decode()
                     self.channel.send({"type": "screen_cfg", **self.cfg,
                                        "video_udp": offer_udp,
@@ -278,6 +284,8 @@ class ScreenShareServer:
                     self._serve(self.channel, udp=offer_udp)
                 except socket.timeout:
                     continue
+                except ssl.SSLEOFError:
+                    continue  # probe dropped during the TLS handshake
                 except (OSError, EOFError, ProtocolError, ValueError):
                     if not self.stopped.is_set():
                         self.status("Screen share channel dropped; waiting for client")

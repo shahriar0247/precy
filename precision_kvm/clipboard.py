@@ -15,6 +15,7 @@ import io
 import os
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -793,13 +794,20 @@ class ClipboardServer:
             while not self.stopped.is_set():
                 try:
                     self.channel = listener.accept()
-                    authenticate(self.channel, self.token, server=True)
+                    try:
+                        authenticate(self.channel, self.token, server=True)
+                    except (ssl.SSLEOFError, EOFError):
+                        # Reachability probes drop the connection before auth
+                        # completes — silent, not a real clipboard failure.
+                        continue
                     effective = negotiate_limit(self.channel, self.max_bytes, server=True)
                     self.status(f"Clipboard connected (limit {effective / 1024 ** 2:g} MiB)")
                     _serve_link(self.channel, backend, effective, self.stopped,
                                 self.status, self.force)
                 except socket.timeout:
                     pass
+                except ssl.SSLEOFError:
+                    pass  # probe dropped during the TLS handshake
                 except (OSError, EOFError, ProtocolError, ValueError):
                     if not self.stopped.is_set():
                         self.status("Clipboard connection unavailable; waiting for peer")

@@ -298,10 +298,18 @@ class HostSession:
                 except OSError as exc:
                     if self.stopped.is_set():
                         break
+                    # mDNS/_reachable probes open raw TCP and drop it before
+                    # the handshake — a silent connector, not a real failure.
+                    if isinstance(exc, ssl.SSLEOFError):
+                        continue
                     self.status(f"Connection rejected: {exc}")
                     continue
                 try:
-                    authenticate(channel, token, server=True)
+                    try:
+                        authenticate(channel, token, server=True)
+                    except (ssl.SSLEOFError, EOFError):
+                        channel.close()
+                        continue  # silent probe dropped before auth finished
                     ready = channel.recv()
                     if not isinstance(ready, dict) or ready.get("type") != "client_ready":
                         raise RuntimeError("Client has not granted Accessibility permission")
