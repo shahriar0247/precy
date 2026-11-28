@@ -558,7 +558,10 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
         # late, and an instant exit under launchd means a respawn loop that
         # keeps dropping the link — dropping the user back to the host.
         # Only the first attempt may prompt: retry loops must not spam TCC.
-        trusted = Injector.accessibility_available(prompt=prompt_accessibility)
+        # The request gate adds a persisted cooldown so a denial can't be
+        # re-prompted by every respawn or relaunch either.
+        trusted = (Injector.accessibility_request() if prompt_accessibility
+                   else Injector.accessibility_available())
         for _ in range(15):
             if trusted:
                 break

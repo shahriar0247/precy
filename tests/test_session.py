@@ -193,6 +193,28 @@ def test_client_denied_accessibility_never_connects_or_captures():
         connect.assert_not_called()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="TCC prompt gating is macOS-only")
+def test_accessibility_request_prompts_at_most_once_per_cooldown(tmp_path, monkeypatch):
+    import precision_kvm.config as config_module
+    import precision_kvm.mac as mac_module
+    monkeypatch.setattr(config_module, "state_dir", lambda: tmp_path)
+    monkeypatch.setattr(mac_module, "_ax_prompted_at", 0.0)
+    calls = []
+
+    def fake_available(prompt=False):
+        calls.append(prompt)
+        return False
+
+    monkeypatch.setattr(mac_module.MacInjector, "accessibility_available",
+                        staticmethod(fake_available))
+    assert not mac_module.MacInjector.accessibility_request()
+    assert not mac_module.MacInjector.accessibility_request()
+    assert calls == [False, True, False]
+    # Once the cooldown elapses the alert may be shown again.
+    assert not mac_module.MacInjector.accessibility_request(reprompt_seconds=-1)
+    assert calls[-1] is True
+
+
 def test_emit_rejected_when_not_connected():
     session = HostSession(load_settings(), lambda value: None)
     assert session._emit({"type": "activate"}) is False
@@ -377,7 +399,8 @@ def test_invalid_input_event_is_logged_once_and_loop_continues():
          "events": [{"type": "key", "vk": 1, "down": False}]},
     ]
     import precision_kvm.linux_inject
-    with patch.object(precision_kvm.linux_inject, "LinuxInjector",
+    with patch.object(sys, "platform", "linux"), \
+         patch.object(precision_kvm.linux_inject, "LinuxInjector",
                       lambda **kwargs: injector), \
          patch("precision_kvm.session.connect") as connect, \
          patch("precision_kvm.session.authenticate", return_value=None):
@@ -396,7 +419,8 @@ def test_injector_runtime_error_propagates_to_retry():
     batches = [{"type": "events", "seq": 0,
                 "events": [{"type": "key", "vk": 1, "down": True}]}]
     import precision_kvm.linux_inject
-    with patch.object(precision_kvm.linux_inject, "LinuxInjector",
+    with patch.object(sys, "platform", "linux"), \
+         patch.object(precision_kvm.linux_inject, "LinuxInjector",
                       lambda **kwargs: injector), \
          patch("precision_kvm.session.connect") as connect, \
          patch("precision_kvm.session.authenticate", return_value=None):

@@ -309,9 +309,9 @@ class HostController(_StatusQueue):
             return False
         if sys.platform == "darwin":
             from .mac import MacInjector
-            if not MacInjector.accessibility_available(prompt=True):
-                self.post_status("Grant Accessibility access to PrecisionKVM in "
-                                 "System Settings > Privacy & Security > Accessibility")
+            if not MacInjector.accessibility_request():
+                self.post_status("Grant PrecisionKVM access in System Settings > "
+                                 "Privacy & Security > Device Control and Data Access")
                 return False
         settings = validate_settings(dict(settings, role="host"))
         save_json(self.settings_path, settings)

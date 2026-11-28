@@ -14,12 +14,33 @@ import threading
 from typing import Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from .scroll import SmoothScrollEngine
 
 from .keymap import KeyMapper, effective_vk, mac_keycode as mac_keycode
 
 
 RETURN_PUSH = 80  # deltas pushed into the return edge before control returns
+
+# A denied Device Control and Data Access (Accessibility) request is recorded
+# by TCC, yet the OS still re-raises the alert on every prompt call — under a
+# launchd KeepAlive respawn that becomes an endless prompt loop. Ask at most
+# once per cooldown; the timestamp lives in state_dir() so restarts honor it.
+AX_REPROMPT_SECONDS = 7 * 24 * 3600
+_ax_prompted_at = 0.0
+
+
+def _ax_prompt_path() -> Path:
+    from .config import state_dir
+    return state_dir() / "ax-requested"
+
+
+def _ax_last_prompt() -> float:
+    try:
+        return float(_ax_prompt_path().read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0.0
+
 
 # NSActivityUserInitiated | NSActivityLatencyCritical — keeps a latency-bound
 # client out of App Nap's timer/thread throttling while it serves the host.
@@ -138,6 +159,26 @@ class MacInjector:
             return bool(application.AXIsProcessTrustedWithOptions(options))
         finally:
             core.CFRelease(options)
+
+    @staticmethod
+    def accessibility_request(reprompt_seconds: float = AX_REPROMPT_SECONDS) -> bool:
+        """Trusted check that may show the OS prompt at most once per cooldown.
+
+        The silent preflight still picks up a grant made later in System
+        Settings, so a client denied once never needs the alert again — it
+        simply waits until the toggle lands."""
+        if MacInjector.accessibility_available():
+            return True
+        global _ax_prompted_at
+        last = max(_ax_prompted_at, _ax_last_prompt())
+        if last and time.time() - last < reprompt_seconds:
+            return False
+        _ax_prompted_at = time.time()
+        try:
+            _ax_prompt_path().write_text(str(_ax_prompted_at), encoding="utf-8")
+        except OSError:
+            pass
+        return MacInjector.accessibility_available(prompt=True)
 
     def refresh_bounds(self):
         bounds = self.q.CGDisplayBounds(self.q.CGMainDisplayID())
