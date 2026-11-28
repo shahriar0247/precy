@@ -420,6 +420,7 @@ def test_linux_clipboard_wayland_bundle(monkeypatch):
 
     from precision_kvm import clipboard as clip
 
+    monkeypatch.setattr(clip.sys, "platform", "linux")
     monkeypatch.setattr(clip.shutil, "which", lambda tool: f"/usr/bin/{tool}")
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
     monkeypatch.delenv("DISPLAY", raising=False)
@@ -457,6 +458,7 @@ def test_linux_clipboard_wayland_bundle(monkeypatch):
 def test_linux_clipboard_requires_a_backend(monkeypatch):
     from precision_kvm import clipboard as clip
 
+    monkeypatch.setattr(clip.sys, "platform", "linux")
     monkeypatch.setattr(clip.shutil, "which", lambda tool: None)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.delenv("DISPLAY", raising=False)
