@@ -480,13 +480,18 @@ class ScreenShareClient:
                 pass
         return False
 
-    def _darwin_udp_stream(self, cfg: dict) -> None:
+    def _darwin_udp_stream(self, cfg: dict,
+                           alive: Callable[[], bool] | None = None) -> None:
         """darwin UDP path — capture in-process and let ffmpeg encode-only.
 
         mss (CGWindowList) runs under THIS client's granted TCC identity;
         ffmpeg's own avfoundation capture is denied because modern macOS
         evaluates Screen Recording per binary, and a launchd-spawned encoder
         never gets a visible prompt to register its entry.
+
+        `alive` is the control-channel reader's liveness — checked here too or
+        a dead host leaves this loop streaming into the void forever, and the
+        screen channel never reconnects.
         """
         if self._sct is None:
             try:
@@ -514,7 +519,9 @@ class ScreenShareClient:
             return
         self.status("Screen: streaming H.264 over UDP (in-process capture)")
         interval = 1.0 / max(1, int(cfg["fps"]))
-        while not self.stopped.is_set() and not self._cfg_new.is_set():
+        alive = alive or (lambda: True)
+        while (not self.stopped.is_set() and not self._cfg_new.is_set()
+               and alive()):
             started = time.monotonic()
             try:
                 stdin = proc.stdin
@@ -562,6 +569,9 @@ class ScreenShareClient:
         bucket = _Bucket()
         try:
             while not self.stopped.is_set() and reader.is_alive():
+                # Consume the change flag with the snapshot — a latched event
+                # makes _darwin_udp_stream's inner loop exit every iteration.
+                self._cfg_new.clear()
                 with self._cfg_lock:
                     cfg = dict(self._cfg)
                 if not cfg["enabled"]:
@@ -586,7 +596,7 @@ class ScreenShareClient:
                     self.stopped.wait(2.0)
                     continue
                 if self._udp_offer and sys.platform == "darwin":
-                    self._darwin_udp_stream(cfg)
+                    self._darwin_udp_stream(cfg, alive=reader.is_alive)
                     continue
                 if self._udp_offer and video_udp.can_encode():
                     # HW-encode path — Parsec-style H.264 over UDP; ffmpeg does
