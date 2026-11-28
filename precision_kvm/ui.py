@@ -13,11 +13,6 @@ from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
 
 try:
-    import pystray
-    from PIL import Image, ImageDraw
-except ImportError:  # Tray support is optional; windowed mode still works.
-    pystray = None
-try:
     from PIL import ImageTk
 except ImportError:
     ImageTk = None  # type: ignore[assignment]
@@ -1195,15 +1190,20 @@ class ControlPanel:
         except Exception as exc:
             self.status.set(str(exc))
 
-    def stop(self):
+    def _teardown(self):
+        """Backend-only shutdown — joins worker threads and reaps child
+        processes. No Tk calls, so it is safe off the UI thread."""
         self.client.stop()
         if self.session:
             self.session.stop()
             self.session = None
         self._rtt.clear()
-        self._draw_latency()
         while not self.messages.empty():
             self.messages.get_nowait()
+
+    def stop(self):
+        self._teardown()
+        self._draw_latency()
         self.set_running(False)
         self.status.set("Stopped • local input active")
 
@@ -1350,50 +1350,36 @@ class ControlPanel:
         self.root.after(100, self.poll)
 
     def close(self):
-        if pystray is None or self._closing:
-            self.stop()
-            self.root.destroy()
-            return
-        self._hide_to_tray()
+        self._quit()
 
     _closing = False
 
-    def _tray_image(self):
-        image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((4, 4, 60, 60), radius=14, fill="#141d2c", outline="#3fd3bd", width=3)
-        draw.rectangle((14, 18, 38, 34), fill="#2b4a75")
-        draw.rectangle((40, 22, 52, 30), fill="#1f7a6c")
-        draw.line((28, 40, 28, 50), fill="#3fd3bd", width=3)
-        return image
-
-    def _hide_to_tray(self):
-        self.root.withdraw()
-        if self._tray:
-            return
-        menu = pystray.Menu(
-            pystray.MenuItem("Open PrecisionKVM",
-                             lambda _i, _e: self.root.after(0, self._restore), default=True),
-            pystray.MenuItem("Quit", lambda _i, _e: self.root.after(0, self._quit)))
-        self._tray = pystray.Icon("precisionkvm", self._tray_image(),
-                                  "PrecisionKVM — input sharing", menu)
-        threading.Thread(target=self._tray.run, daemon=True, name="kvm-tray").start()
-
-    _tray: "pystray.Icon | None" = None
-
-    def _restore(self):
-        if self._tray:
-            self._tray.stop()
-            self._tray = None
-        self.root.deiconify()
-        self.root.lift()
-
     def _quit(self):
+        """Quit means quit: full backend teardown on a worker (the joins can
+        take seconds), then destroy. Closing the window never hides it — a
+        withdrawn server with no reachable tray looks quit but keeps serving."""
+        if self._closing:
+            return
         self._closing = True
-        if self._tray:
-            self._tray.stop()
-            self._tray = None
-        self.stop()
+        try:
+            self.status.set("Shutting down…")
+            self.root.configure(cursor="watch")
+        except tk.TclError:
+            pass
+        threading.Thread(target=self._quit_teardown, daemon=True,
+                         name="kvm-quit").start()
+
+    def _quit_teardown(self):
+        try:
+            self._teardown()
+        except Exception as exc:
+            logging.exception("shutdown teardown failed: %s", exc)
+        try:
+            self.root.after(0, self._quit_done)
+        except tk.TclError:
+            pass
+
+    def _quit_done(self):
         self.root.destroy()
 
 
