@@ -1,11 +1,25 @@
 """mDNS advertisement and browsing so clients find hosts automatically."""
 from __future__ import annotations
 
+import logging
 import socket
+import threading
 import time
 from typing import Any
 
 SERVICE = "_precisionkvm._tcp.local."
+
+
+def _safe_close(zeroconf) -> None:
+    """zeroconf.close() waits on its private asyncio loop; a congested loop
+    (pending mDNS sends on a dead-end interface) makes it raise TimeoutError
+    mid-teardown — a sidecar's shutdown failure must never kill the caller's
+    cleanup path."""
+    try:
+        zeroconf.close()
+    except Exception:
+        logging.getLogger(__name__).debug("zeroconf close failed",
+                                          exc_info=True)
 
 
 def _addresses() -> list[bytes]:
@@ -43,13 +57,25 @@ class Advertiser:
         self._zeroconf.register_service(self._info)
 
     def stop(self):
-        if self._zeroconf:
+        zc, info = self._zeroconf, self._info
+        self._zeroconf = self._info = None
+        if zc is None:
+            return
+
+        def shutdown():
             try:
-                if self._info:
-                    self._zeroconf.unregister_service(self._info)
-            finally:
-                self._zeroconf.close()
-            self._zeroconf = self._info = None
+                if info:
+                    zc.unregister_service(info)
+            except Exception:
+                pass
+            _safe_close(zc)
+
+        # Bound the whole teardown — close() can block for seconds on a
+        # stalled asyncio loop, and this runs inside session.stop().
+        worker = threading.Thread(target=shutdown, daemon=True,
+                                  name="kvm-mdns-stop")
+        worker.start()
+        worker.join(3)
 
 
 def browse(timeout: float = 2.5) -> list[dict]:
@@ -79,7 +105,7 @@ def browse(timeout: float = 2.5) -> list[dict]:
                 browser.cancel()
             except Exception:
                 pass
-        zeroconf.close()
+        _safe_close(zeroconf)
     return found
 
 
