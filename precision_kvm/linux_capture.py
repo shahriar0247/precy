@@ -38,6 +38,16 @@ RETURN_GRACE_S = 0.4   # the just-exited edge stays quiet this long on return
 
 _BRIDGE = Path(__file__).with_name("portal_bridge.py")
 
+# Portal interfaces each expose a `version` property — a failed Get means the
+# backend (e.g. GNOME) has no InputCapture, so evdev must own the edges.
+_PORTAL_PROBE = (
+    "from gi.repository import Gio, GLib; "
+    "b=Gio.bus_get_sync(Gio.BusType.SESSION,None); "
+    "b.call_sync('org.freedesktop.portal.Desktop','/org/freedesktop/portal/desktop',"
+    "'org.freedesktop.DBus.Properties','Get',"
+    "GLib.Variant('(ss)',('org.freedesktop.portal.InputCapture','version')),"
+    "None,Gio.DBusCallFlags.NONE,3000,None)")
+
 
 def portal_barriers(peers: dict, bounds) -> tuple[list[dict], dict]:
     """Map each peer's facing edge onto a portal pointer barrier.
@@ -443,13 +453,13 @@ class LinuxCapture:
         self._portal_rearms = 0
 
     def _portal_capable(self):
-        """A python3 with GI plus the bridge script — the portal can arm.
-        Returns the interpreter path or None."""
+        """A python3 with GI plus a portal offering InputCapture — the bridge
+        can arm. Returns the interpreter path or None."""
         if not os.environ.get("WAYLAND_DISPLAY") or not _BRIDGE.exists():
             return None
         for py in ("/usr/bin/python3", "/usr/local/bin/python3"):
             if (Path(py).exists()
-                    and subprocess.run([py, "-c", "import gi"],
+                    and subprocess.run([py, "-c", _PORTAL_PROBE],
                                        capture_output=True).returncode == 0):
                 return py
         return None
