@@ -6,12 +6,18 @@ import logging
 import queue
 import re
 import subprocess
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
 
+try:
+    import pystray
+    from PIL import Image, ImageDraw
+except ImportError:  # Tray support is optional; windowed mode still works.
+    pystray = None
 try:
     from PIL import ImageTk
 except ImportError:
@@ -1350,14 +1356,129 @@ class ControlPanel:
         self.root.after(100, self.poll)
 
     def close(self):
-        self._quit()
+        if self._closing:
+            return
+        if self._can_tray():
+            self._hide_to_tray()
+        else:
+            self._quit()
 
     _closing = False
+    _tray: "pystray.Icon | None" = None
+    _tray_proc: "subprocess.Popen | None" = None
+
+    def _can_tray(self):
+        return pystray is not None or self._helper_python() is not None
+
+    def _tray_image(self):
+        image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((4, 4, 60, 60), radius=14, fill="#141d2c", outline="#3fd3bd", width=3)
+        draw.rectangle((14, 18, 38, 34), fill="#2b4a75")
+        draw.rectangle((40, 22, 52, 30), fill="#1f7a6c")
+        draw.line((28, 40, 28, 50), fill="#3fd3bd", width=3)
+        return image
+
+    _TRAY_HELPER = Path(__file__).with_name("tray_helper.py")
+    _TRAY_PROBE = ('import gi; gi.require_version("AppIndicator3", "0.1");'
+                   " from gi.repository import AppIndicator3, Gtk")
+
+    def _helper_python(self):
+        """A GI-capable system python3 for the AppIndicator tray helper —
+        pystray's venv backends can't reach a GNOME Wayland tray."""
+        if not sys.platform.startswith("linux") or not self._TRAY_HELPER.exists():
+            return None
+        for py in ("/usr/bin/python3", "/usr/local/bin/python3"):
+            if (Path(py).exists()
+                    and subprocess.run([py, "-c", self._TRAY_PROBE],
+                                       capture_output=True).returncode == 0):
+                return py
+        return None
+
+    def _hide_to_tray(self):
+        self.root.withdraw()
+        if self._tray or self._tray_proc:
+            return
+        py = self._helper_python()
+        if py:
+            self._spawn_tray_helper(py)
+            return
+        try:
+            menu = pystray.Menu(
+                pystray.MenuItem("Open PrecisionKVM",
+                                 lambda _i, _e: self.root.after(0, self._restore), default=True),
+                pystray.MenuItem("Quit", lambda _i, _e: self.root.after(0, self._quit)))
+            # ASCII title: XEmbed's set_wm_name can't encode non-latin-1.
+            self._tray = pystray.Icon("precisionkvm", self._tray_image(),
+                                      "PrecisionKVM", menu)
+        except Exception:
+            self._tray = None
+            self._restore()
+            return
+        worker = threading.Thread(target=self._tray.run, daemon=True,
+                                  name="kvm-tray")
+        worker.start()
+        # No tray host (plain GNOME, no AppIndicator) kills run() fast —
+        # an invisible app with no icon is worse than an open window.
+        self.root.after(1200, lambda: self._tray_failed(worker))
+
+    def _spawn_tray_helper(self, py):
+        icon_path = state_dir() / "tray-icon.png"
+        try:
+            self._tray_image().save(icon_path)
+        except Exception:
+            icon_path = ""
+        try:
+            self._tray_proc = subprocess.Popen(
+                [py, str(self._TRAY_HELPER), str(icon_path)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, bufsize=1,
+                start_new_session=True)
+        except OSError:
+            self._restore()
+            return
+        threading.Thread(target=self._tray_events, args=(self._tray_proc,),
+                         daemon=True, name="kvm-tray").start()
+
+    def _tray_events(self, proc):
+        try:
+            for line in proc.stdout:
+                if line.strip() == "open":
+                    self.root.after(0, self._restore)
+                elif line.strip() == "quit":
+                    self.root.after(0, self._quit)
+        except Exception:
+            pass
+        try:
+            self.root.after(0, self._tray_helper_dead, proc)
+        except tk.TclError:
+            pass
+
+    def _tray_helper_dead(self, proc):
+        if proc is self._tray_proc and not self._closing:
+            self._tray_proc = None
+            self._restore()
+
+    def _tray_failed(self, worker):
+        if self._tray and not worker.is_alive() and not self._closing:
+            self._restore()
+
+    def _kill_tray(self):
+        if self._tray:
+            self._tray.stop()
+            self._tray = None
+        proc, self._tray_proc = self._tray_proc, None
+        if proc:
+            proc.terminate()
+
+    def _restore(self):
+        self._kill_tray()
+        self.root.deiconify()
+        self.root.lift()
 
     def _quit(self):
         """Quit means quit: full backend teardown on a worker (the joins can
-        take seconds), then destroy. Closing the window never hides it — a
-        withdrawn server with no reachable tray looks quit but keeps serving."""
+        take seconds), then destroy. Quitting never hides behind the tray."""
         if self._closing:
             return
         self._closing = True
@@ -1380,6 +1501,7 @@ class ControlPanel:
             pass
 
     def _quit_done(self):
+        self._kill_tray()
         self.root.destroy()
 
 
