@@ -1,0 +1,693 @@
+mod engine;
+mod layout;
+mod platform;
+mod wire;
+
+use eframe::egui::{self, Color32, Frame, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use layout::Screen;
+use mdns_sd::{ServiceDaemon, ServiceEvent};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+
+const INK: Color32 = Color32::from_rgb(224, 233, 246);
+const MUTED: Color32 = Color32::from_rgb(152, 169, 194);
+const ACCENT: Color32 = Color32::from_rgb(106, 222, 180);
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Config {
+    port: u16,
+    key: String,
+    screens: Vec<Screen>,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            port: engine::PORT,
+            key: hex::encode(rand::random::<[u8; 32]>()),
+            screens: Vec::new(),
+        }
+    }
+}
+
+fn config_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("PRECY_CONFIG") {
+        return path.into();
+    }
+    directories::ProjectDirs::from("app", "Precy", "Precy")
+        .map(|dirs| dirs.config_dir().join("config.json"))
+        .unwrap_or_else(|| "precy.json".into())
+}
+
+impl Config {
+    fn read() -> Result<Self, String> {
+        match std::fs::read(config_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| err.to_string()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+    fn save(&self) -> std::io::Result<()> {
+        let path = config_path();
+        if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        use std::io::Write;
+        let mut file = opts.open(&temp)?;
+        let result = file
+            .write_all(&serde_json::to_vec_pretty(self)?)
+            .and_then(|_| std::fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+        result
+    }
+}
+
+#[derive(Clone)]
+struct Discovered {
+    hostname: String,
+    address: String,
+    port: u16,
+    width: f64,
+    height: f64,
+}
+
+#[derive(PartialEq)]
+enum Role {
+    Choose,
+    Host,
+    Client,
+}
+
+struct App {
+    role: Role,
+    config: Config,
+    worker: Option<engine::Worker>,
+    size: (u32, u32),
+    zoom: f32,
+    pan: Vec2,
+    selected: Option<usize>,
+    hostname: String,
+    port: u16,
+    discovered: BTreeMap<String, Discovered>,
+    discovery: Option<(ServiceDaemon, mdns_sd::Receiver<ServiceEvent>)>,
+    permission: String,
+    notice: String,
+    prompt: bool,
+    restart_after: Option<std::time::Instant>,
+}
+
+impl App {
+    fn new(config: Config, role: Role, autostart: bool) -> Self {
+        let discovery = ServiceDaemon::new().ok().and_then(|mdns| {
+            let events = mdns.browse(wire::DISCOVERY).ok()?;
+            Some((mdns, events))
+        });
+        let mut app = Self {
+            role,
+            config,
+            worker: None,
+            size: engine::display(),
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            selected: None,
+            hostname: String::new(),
+            port: engine::PORT,
+            discovered: BTreeMap::new(),
+            discovery,
+            permission: platform::permissions(false),
+            notice: String::new(),
+            prompt: true,
+            restart_after: None,
+        };
+        if autostart {
+            app.start();
+        }
+        app
+    }
+    fn save(&mut self) {
+        if let Err(error) = self.config.save() {
+            self.notice = format!("Couldn't save settings. {error}");
+        }
+    }
+    fn start(&mut self) {
+        self.save();
+        let key = self.config.key.clone();
+        self.worker = match self.role {
+            Role::Choose => None,
+            Role::Client => Some(engine::client(self.config.port, key)),
+            Role::Host => {
+                if self.config.screens.is_empty() {
+                    self.notice =
+                        "Add a client and place it against this computer’s screen.".into();
+                    return;
+                }
+                let screens = self
+                    .config
+                    .screens
+                    .iter()
+                    .cloned()
+                    .map(|screen| {
+                        let address = self
+                            .discovered
+                            .values()
+                            .find(|item| {
+                                item.hostname
+                                    .trim_end_matches('.')
+                                    .eq_ignore_ascii_case(screen.name.trim_end_matches('.'))
+                                    || item.hostname.split('.').next().is_some_and(|label| {
+                                        label.eq_ignore_ascii_case(&screen.name)
+                                    })
+                            })
+                            .map(|item| item.address.clone())
+                            .unwrap_or_else(|| screen.name.clone());
+                        (screen, address)
+                    })
+                    .collect();
+                Some(engine::host(screens, key, self.size))
+            }
+        };
+    }
+    fn add(&mut self, hostname: String, port: u16, w: f64, h: f64) {
+        if hostname.is_empty() {
+            return;
+        }
+        if let Some(index) = self
+            .config
+            .screens
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(&hostname) && s.port == port)
+        {
+            self.selected = Some(index);
+            return;
+        }
+        let y = self
+            .config
+            .screens
+            .iter()
+            .filter(|s| s.x == self.size.0 as f64)
+            .map(|s| s.y + s.h)
+            .fold(0.0, f64::max);
+        self.config.screens.push(Screen {
+            name: hostname,
+            port,
+            x: self.size.0 as f64,
+            y,
+            w,
+            h,
+        });
+        self.selected = Some(self.config.screens.len() - 1);
+        self.save();
+    }
+    fn choices(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(55.0);
+        ui.vertical_centered(|ui| {
+            ui.heading(
+                RichText::new("One keyboard. One mouse.")
+                    .size(38.0)
+                    .color(INK),
+            );
+            ui.label(
+                RichText::new("Share input across computers on your local network.")
+                    .size(16.0)
+                    .color(MUTED),
+            );
+            ui.add_space(30.0);
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 490.0) / 2.0).max(0.0));
+                for (title, detail, role) in [
+                    ("Host", "Share this keyboard and mouse", Role::Host),
+                    ("Client", "Receive input from a host", Role::Client),
+                ] {
+                    Frame::new()
+                        .fill(Color32::from_rgb(22, 32, 49))
+                        .corner_radius(12)
+                        .inner_margin(18)
+                        .show(ui, |ui| {
+                            ui.set_width(200.0);
+                            if ui
+                                .add_sized(
+                                    [200.0, 43.0],
+                                    egui::Button::new(
+                                        RichText::new(title).size(21.0).color(ACCENT),
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                self.role = role;
+                            }
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(detail).color(MUTED));
+                        });
+                }
+            });
+        });
+    }
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let (rect, background) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), ui.available_height().max(290.0)),
+            Sense::drag(),
+        );
+        if background.dragged_by(egui::PointerButton::Middle) {
+            self.pan += ui.input(|input| input.pointer.delta());
+        }
+        let dragging =
+            ui.ctx().dragged_id().is_some() || ui.input(|input| input.pointer.any_down());
+        if rect.contains(
+            ui.input(|input| input.pointer.hover_pos())
+                .unwrap_or(Pos2::ZERO),
+        ) && !dragging
+        {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.zoom = (self.zoom * (scroll * 0.003).exp()).clamp(0.22, 4.0);
+            }
+        }
+        let scale = (rect.width() * 0.30 / self.size.0 as f32) * self.zoom;
+        let origin = rect.center() + self.pan
+            - Vec2::new(
+                self.size.0 as f32 * scale * 0.5,
+                self.size.1 as f32 * scale * 0.5,
+            );
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 13.0, Color32::from_rgb(11, 18, 30));
+        let spacing = 22.0;
+        for row in 1..(rect.height() / spacing) as usize {
+            for col in 1..(rect.width() / spacing) as usize {
+                painter.circle_filled(
+                    rect.min + Vec2::new(col as f32 * spacing, row as f32 * spacing),
+                    1.0,
+                    Color32::from_rgb(35, 49, 70),
+                );
+            }
+        }
+        let monitor = |x: f64, y: f64, w: f64, h: f64| {
+            Rect::from_min_size(
+                origin + Vec2::new(x as f32, y as f32) * scale,
+                Vec2::new(w as f32, h as f32) * scale,
+            )
+        };
+        let draw = |area: Rect, label: &str, sub: &str, selected: bool| {
+            let edge = if selected {
+                ACCENT
+            } else {
+                Color32::from_rgb(86, 112, 151)
+            };
+            painter.rect(
+                area.shrink(2.0),
+                6.0,
+                Color32::from_rgb(29, 43, 64),
+                Stroke::new(1.5_f32, edge),
+                StrokeKind::Inside,
+            );
+            if area.width() > 72.0 && area.height() > 36.0 {
+                painter.text(
+                    area.center() - Vec2::new(0.0, 8.0),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(14.0),
+                    INK,
+                );
+                painter.text(
+                    area.center() + Vec2::new(0.0, 10.0),
+                    egui::Align2::CENTER_CENTER,
+                    sub,
+                    egui::FontId::monospace(10.0),
+                    MUTED,
+                );
+            }
+        };
+        draw(
+            monitor(0.0, 0.0, self.size.0 as f64, self.size.1 as f64),
+            "This computer",
+            "HOST",
+            true,
+        );
+        let mut save = false;
+        for (index, screen) in self.config.screens.iter_mut().enumerate() {
+            let area = monitor(screen.x, screen.y, screen.w, screen.h);
+            let hit = ui.interact(
+                area.intersect(rect),
+                ui.id().with(("screen", index)),
+                Sense::click_and_drag(),
+            );
+            if hit.clicked() || hit.drag_started() {
+                self.selected = Some(index);
+            }
+            if hit.dragged_by(egui::PointerButton::Primary) {
+                let delta = ui.input(|input| input.pointer.delta()) / scale;
+                screen.x += delta.x as f64;
+                screen.y += delta.y as f64;
+            }
+            if hit.drag_stopped_by(egui::PointerButton::Primary) {
+                screen.dock(self.size.0 as f64, self.size.1 as f64);
+                save = true;
+            }
+            draw(
+                monitor(screen.x, screen.y, screen.w, screen.h),
+                &screen.name,
+                &screen.port.to_string(),
+                self.selected == Some(index),
+            );
+        }
+        if save {
+            self.save();
+            if let Some(worker) = &self.worker {
+                worker.update_layout(&self.config.screens);
+            }
+        }
+    }
+    fn host_ui(&mut self, ui: &mut egui::Ui, editable: bool) {
+        ui.heading("Monitor layout");
+        ui.label(
+            RichText::new("Drag a client to an edge. Scroll to zoom. Middle-drag to pan.")
+                .color(MUTED),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled_ui(editable, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.hostname)
+                            .hint_text("Hostname or IPv4 address")
+                            .desired_width(210.0),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut self.port)
+                            .range(1..=65535)
+                            .prefix("UDP "),
+                    );
+                    ui.button("Add client").clicked()
+                })
+                .inner
+            {
+                self.add(
+                    self.hostname.trim().to_owned(),
+                    self.port,
+                    self.size.0 as f64,
+                    self.size.1 as f64,
+                );
+                self.hostname.clear();
+            }
+            if ui
+                .add_enabled(
+                    editable && self.selected.is_some(),
+                    egui::Button::new("Remove selected"),
+                )
+                .clicked()
+            {
+                self.config.screens.remove(self.selected.take().unwrap());
+                self.save();
+            }
+            if ui.button("Reset view").clicked() {
+                self.zoom = 1.0;
+                self.pan = Vec2::ZERO;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Discovered").color(MUTED));
+            if self.discovered.is_empty() {
+                ui.label("Searching the local network…");
+            }
+            let mut add = None;
+            for item in self.discovered.values() {
+                if ui
+                    .add_enabled(
+                        editable,
+                        egui::Button::new(format!("＋ {}", item.hostname.trim_end_matches('.'))),
+                    )
+                    .clicked()
+                {
+                    add = Some(item.clone());
+                }
+            }
+            if let Some(item) = add {
+                self.add(item.hostname, item.port, item.width, item.height);
+            }
+        });
+        if let Some(index) = self.selected {
+            let screen = &mut self.config.screens[index];
+            let edited = ui
+                .add_enabled_ui(editable, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Selected monitor");
+                        let p = ui.add(
+                            egui::DragValue::new(&mut screen.port)
+                                .range(1..=65535)
+                                .prefix("UDP "),
+                        );
+                        let w = ui.add(
+                            egui::DragValue::new(&mut screen.w)
+                                .range(100.0..=16384.0)
+                                .prefix("Width "),
+                        );
+                        let h = ui.add(
+                            egui::DragValue::new(&mut screen.h)
+                                .range(100.0..=16384.0)
+                                .prefix("Height "),
+                        );
+                        p.changed() || w.changed() || h.changed()
+                    })
+                    .inner
+                })
+                .inner;
+            if edited {
+                self.save();
+            }
+        }
+        ui.add_space(10.0);
+        self.canvas(ui);
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if self.prompt {
+            self.prompt = false;
+            self.permission = platform::permissions(true);
+        }
+        if self
+            .restart_after
+            .is_some_and(|time| time <= std::time::Instant::now())
+        {
+            self.restart_after = None;
+            self.start();
+        }
+        if let Some((_, events)) = &self.discovery {
+            while let Ok(event) = events.try_recv() {
+                match event {
+                    ServiceEvent::ServiceResolved(info) => {
+                        if let Some(address) = info.get_addresses_v4().iter().next() {
+                            let measure = |name, default| {
+                                info.get_property_val_str(name)
+                                    .and_then(|v| v.parse::<u32>().ok())
+                                    .filter(|value| (100..=16384).contains(value))
+                                    .unwrap_or(default) as f64
+                            };
+                            self.discovered.insert(
+                                info.get_fullname().to_owned(),
+                                Discovered {
+                                    hostname: info.get_hostname().to_owned(),
+                                    address: address.to_string(),
+                                    port: info.get_port(),
+                                    width: measure("w", 1920),
+                                    height: measure("h", 1080),
+                                },
+                            );
+                        }
+                    }
+                    ServiceEvent::ServiceRemoved(_, name) => {
+                        self.discovered.remove(&name);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+        egui::TopBottomPanel::top("header")
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(19, 29, 45))
+                    .inner_margin(14),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading(RichText::new("Precy").color(ACCENT).size(25.0));
+                    ui.separator();
+                    ui.label(
+                        RichText::new(match self.role {
+                            Role::Choose => "Virtual KVM",
+                            Role::Host => "Host",
+                            Role::Client => "Client",
+                        })
+                        .color(MUTED),
+                    );
+                    if self.role != Role::Choose && ui.button("Change role").clicked() {
+                        self.worker = None;
+                        self.role = Role::Choose;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Input permissions").clicked() {
+                            self.permission = platform::permissions(true);
+                            #[cfg(target_os = "linux")]
+                            if platform::wayland() && self.role != Role::Choose {
+                                self.worker = None;
+                                self.restart_after =
+                                    Some(std::time::Instant::now() + Duration::from_millis(450));
+                            }
+                        }
+                    });
+                });
+            });
+        egui::TopBottomPanel::bottom("status")
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(19, 29, 45))
+                    .inner_margin(12),
+            )
+            .show(ctx, |ui| {
+                if let Some(worker) = &self.worker {
+                    ui.label(RichText::new(worker.status.lock().unwrap().as_str()).color(ACCENT));
+                }
+                if !self.notice.is_empty() {
+                    ui.label(&self.notice);
+                }
+                ui.label(RichText::new(&self.permission).color(MUTED));
+            });
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(Color32::from_rgb(15, 23, 37))
+                    .inner_margin(18),
+            )
+            .show(ctx, |ui| {
+                if self.role == Role::Choose {
+                    self.choices(ui);
+                    return;
+                }
+                let editable = self.worker.is_none();
+                ui.horizontal(|ui| {
+                    if editable {
+                        let label = if self.role == Role::Host {
+                            "Start host"
+                        } else {
+                            "Start client"
+                        };
+                        if ui.button(RichText::new(label).color(ACCENT)).clicked() {
+                            self.notice.clear();
+                            self.start();
+                        }
+                    } else if ui.button("Stop").clicked() {
+                        self.worker = None;
+                    }
+                    ui.menu_button("Pairing key", |ui| {
+                        ui.label("Use the same 64-character key on both computers.");
+                        let changed = ui
+                            .add_enabled(
+                                editable,
+                                egui::TextEdit::singleline(&mut self.config.key)
+                                    .password(true)
+                                    .desired_width(290.0),
+                            )
+                            .changed();
+                        if changed {
+                            self.save();
+                        }
+                        if ui.button("Copy key").clicked() {
+                            ui.ctx().copy_text(self.config.key.clone());
+                        }
+                        if editable && ui.button("Generate new key").clicked() {
+                            self.config.key = hex::encode(rand::random::<[u8; 32]>());
+                            self.save();
+                        }
+                    });
+                });
+                ui.separator();
+                if self.role == Role::Host {
+                    self.host_ui(ui, editable);
+                } else {
+                    ui.heading("Client settings");
+                    ui.label(format!("Computer name  {}", engine::hostname()));
+                    if ui
+                        .add_enabled(
+                            editable,
+                            egui::DragValue::new(&mut self.config.port)
+                                .range(1..=65535)
+                                .prefix("UDP port "),
+                        )
+                        .changed()
+                    {
+                        self.save();
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Start the client to appear in the host’s monitor layout.")
+                            .color(MUTED),
+                    );
+                }
+            });
+    }
+}
+
+fn run() -> Result<(), String> {
+    let mut config = Config::read()?;
+    let mut role = Role::Choose;
+    let mut args = std::env::args().skip(1);
+    let mut probe = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--client" => role = Role::Client,
+            "--host" => role = Role::Host,
+            "--probe" => {
+                let host = args.next().ok_or("Expected a hostname or IPv4 address")?;
+                probe = Some(host);
+            }
+            "--port" => {
+                config.port = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|port| *port != 0)
+                    .ok_or("Expected a UDP port between 1 and 65535")?
+            }
+            "--help" | "-h" => {
+                println!("Usage: precy [--client | --host | --probe HOST] [--port PORT]\nSet PRECY_CONFIG to use a separate settings file.");
+                return Ok(());
+            }
+            _ => return Err(format!("Unknown argument {arg}")),
+        }
+    }
+    if let Some(host) = probe {
+        return engine::probe(&host, config.port, &config.key);
+    }
+    let autostart = role != Role::Choose;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1000.0, 680.0])
+            .with_min_inner_size([640.0, 560.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Precy",
+        options,
+        Box::new(move |creation| {
+            creation.egui_ctx.set_visuals(egui::Visuals::dark());
+            Ok(Box::new(App::new(config, role, autostart)))
+        }),
+    )
+    .map_err(|error| error.to_string())
+}
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("Precy: {error}");
+        std::process::exit(1);
+    }
+}

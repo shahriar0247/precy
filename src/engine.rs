@@ -1,0 +1,740 @@
+use crate::{
+    layout::{Screen, Side},
+    platform,
+    wire::{Packet, Position, Session, Transition, Wire, DISCOVERY},
+};
+#[cfg(not(target_os = "linux"))]
+use enigo::{Enigo, Mouse, Settings};
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use rdev::{Event, EventType, Key};
+use std::{
+    collections::VecDeque,
+    net::{SocketAddr, ToSocketAddrs},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const PORT: u16 = 42427;
+const TICK: Duration = Duration::from_millis(1);
+const TIMEOUT: Duration = Duration::from_millis(350);
+
+pub fn hostname() -> String {
+    hostname::get()
+        .ok()
+        .and_then(|name| name.into_string().ok())
+        .unwrap_or_else(|| "precy".into())
+}
+
+pub fn display() -> (u32, u32) {
+    #[cfg(target_os = "linux")]
+    let size = rdev::display_size().ok().map(|(w, h)| (w as u32, h as u32));
+    #[cfg(not(target_os = "linux"))]
+    let size = Enigo::new(&Settings {
+        open_prompt_to_get_permissions: false,
+        ..Default::default()
+    })
+    .ok()
+    .and_then(|mouse| mouse.main_display().ok())
+    .map(|(w, h)| (w as u32, h as u32))
+    .or_else(|| rdev::display_size().ok().map(|(w, h)| (w as u32, h as u32)));
+    size.filter(|&(w, h)| w > 0 && h > 0)
+        .unwrap_or((1920, 1080))
+}
+
+pub struct Worker {
+    pub status: Arc<Mutex<String>>,
+    pub stop: Arc<AtomicBool>,
+    layout: Option<Arc<Mutex<Option<Vec<Screen>>>>>,
+}
+impl Worker {
+    fn new() -> Self {
+        Self {
+            status: Arc::new(Mutex::new("Starting…".into())),
+            stop: Arc::new(AtomicBool::new(false)),
+            layout: None,
+        }
+    }
+}
+impl Worker {
+    pub fn update_layout(&self, screens: &[Screen]) {
+        if let Some(layout) = &self.layout {
+            *layout.lock().unwrap() = Some(screens.to_vec());
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn spawn(
+    run: impl FnOnce(Arc<AtomicBool>, Arc<Mutex<String>>) -> Result<(), String> + Send + 'static,
+) -> Worker {
+    let worker = Worker::new();
+    let status = worker.status.clone();
+    let stop = worker.stop.clone();
+    thread::spawn(move || {
+        if let Err(error) = run(stop, status.clone()) {
+            eprintln!("Precy: {error}");
+            *status.lock().unwrap() = error;
+        }
+    });
+    worker
+}
+
+pub fn client(port: u16, key: String) -> Worker {
+    spawn(move |stop, status| {
+        let mut wire = Wire::new(port, &key)?;
+        let (width, height) = display();
+        let permission = platform::permissions(false);
+        let mut injector = platform::Injector::new();
+        let mdns = ServiceDaemon::new().map_err(|err| err.to_string())?;
+        let host = hostname();
+        let label = host.split('.').next().unwrap_or("precy");
+        let props = [("w", width.to_string()), ("h", height.to_string())];
+        let service = ServiceInfo::new(
+            DISCOVERY,
+            label,
+            &format!("{label}.local."),
+            "",
+            port,
+            &props[..],
+        )
+        .map_err(|err| err.to_string())?
+        .enable_addr_auto();
+        mdns.register(service).map_err(|err| err.to_string())?;
+        let waiting = format!("Advertising {label}.local:{port} · {permission}");
+        *status.lock().unwrap() = waiting.clone();
+        #[cfg(target_os = "linux")]
+        if platform::wayland() {
+            injector.prepare();
+        }
+
+        let mut challenge: Session = rand::random();
+        let mut peer = None;
+        let mut last_packet = Instant::now();
+        let mut last_seq = 0;
+        let mut ack = 0;
+        let mut previous_position = None;
+        while !stop.load(Ordering::Relaxed) {
+            if peer.is_some() && last_packet.elapsed() > TIMEOUT {
+                injector.release();
+                peer = None;
+                challenge = rand::random();
+                last_seq = 0;
+                ack = 0;
+                previous_position = None;
+                *status.lock().unwrap() = waiting.clone();
+            }
+            if let Ok(Some((addr, session, seq, packet))) = wire.receive() {
+                match packet {
+                    Packet::Hello if peer.is_none() || peer == Some((addr, session)) => {
+                        wire.send(
+                            addr,
+                            &Packet::Ready {
+                                host: session,
+                                challenge,
+                                width,
+                                height,
+                                ack,
+                            },
+                        );
+                    }
+                    Packet::Input {
+                        challenge: response,
+                        position,
+                        events,
+                    } if response == challenge
+                        && seq > last_seq
+                        && (peer.is_none() || peer == Some((addr, session))) =>
+                    {
+                        if peer.is_none() {
+                            *status.lock().unwrap() = format!("Connected to {addr} · {permission}");
+                        }
+                        peer = Some((addr, session));
+                        last_packet = Instant::now();
+                        last_seq = seq;
+                        let mut move_to =
+                            |destination: Option<Position>, injector: &mut platform::Injector| {
+                                if destination == previous_position {
+                                    return;
+                                }
+                                if let Some((x, y)) = destination {
+                                    injector.apply(&EventType::MouseMove {
+                                        x: x.min(width - 1) as f64,
+                                        y: y.min(height - 1) as f64,
+                                    });
+                                }
+                                previous_position = destination;
+                            };
+                        for transition in events {
+                            if transition.id == ack + 1 {
+                                if transition.position.is_some() {
+                                    move_to(transition.position, &mut injector);
+                                }
+                                injector.apply(&platform::to_client(transition.event));
+                                ack = transition.id;
+                            }
+                        }
+                        move_to(position, &mut injector);
+                        wire.send(
+                            addr,
+                            &Packet::Ready {
+                                host: session,
+                                challenge,
+                                width,
+                                height,
+                                ack,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            } else {
+                thread::sleep(Duration::from_micros(150));
+            }
+        }
+        injector.release();
+        let _ = mdns.shutdown();
+        Ok(())
+    })
+}
+
+struct Peer {
+    screen: Screen,
+    addr: SocketAddr,
+    challenge: Option<Session>,
+    reply: Option<Instant>,
+    seq: u64,
+    size: (u32, u32),
+    events: VecDeque<Transition>,
+    next_event: u64,
+    position: Option<Position>,
+}
+
+impl Peer {
+    fn push(&mut self, event: EventType) {
+        self.next_event += 1;
+        self.events.push_back(Transition {
+            id: self.next_event,
+            event,
+            position: self.position,
+        });
+    }
+    fn online(&self) -> bool {
+        self.reply.is_some_and(|time| time.elapsed() < TIMEOUT)
+    }
+}
+
+#[derive(Default)]
+struct EscapeTaps {
+    last: Option<Instant>,
+    count: u8,
+    down: bool,
+}
+
+impl EscapeTaps {
+    fn press(&mut self, now: Instant) -> bool {
+        if self.down {
+            return false;
+        }
+        self.down = true;
+        if self
+            .last
+            .is_none_or(|last| now.duration_since(last) > Duration::from_millis(350))
+        {
+            self.count = 0;
+        }
+        self.last = Some(now);
+        self.count += 1;
+        self.count == 5
+    }
+
+    fn release(&mut self) {
+        self.down = false;
+    }
+}
+
+struct Handoff {
+    peer: usize,
+    side: Side,
+    x: f64,
+    y: f64,
+    held: Vec<EventType>,
+    anchor: (f64, f64),
+    warp_pending: bool,
+    escape: EscapeTaps,
+}
+
+struct Host {
+    peers: Vec<Peer>,
+    active: Option<Handoff>,
+    last: Option<(f64, f64)>,
+    size: (f64, f64),
+    blocked_until: Instant,
+    enabled: bool,
+    release_position: Option<(f64, f64)>,
+    swallow_escape_release: bool,
+}
+
+impl Host {
+    fn leave(&mut self) {
+        if let Some(active) = self.active.take() {
+            let peer = &mut self.peers[active.peer];
+            peer.position = None;
+            for event in active.held {
+                match event {
+                    EventType::KeyPress(key) => peer.push(EventType::KeyRelease(key)),
+                    EventType::ButtonPress(button) => peer.push(EventType::ButtonRelease(button)),
+                    _ => {}
+                }
+            }
+            self.blocked_until = Instant::now() + Duration::from_millis(180);
+        }
+    }
+
+    fn input(&mut self, event: &Event) -> bool {
+        self.handle(event.event_type, None)
+    }
+
+    fn handle(&mut self, event: EventType, portal_delta: Option<(f64, f64)>) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        if self.swallow_escape_release && self.active.is_none() {
+            match event {
+                EventType::KeyRelease(Key::Escape) => {
+                    self.swallow_escape_release = false;
+                    return false;
+                }
+                EventType::KeyPress(Key::Escape) => return false,
+                _ => {}
+            }
+        }
+        let mut warp = None;
+        if let EventType::MouseMove { x, y } = event {
+            let previous = self.last.replace((x, y)).unwrap_or((x, y));
+            let (w, h) = self.size;
+            if let Some(active) = &mut self.active {
+                if active.warp_pending
+                    && (x - active.anchor.0).abs() < 1.0
+                    && (y - active.anchor.1).abs() < 1.0
+                {
+                    active.warp_pending = false;
+                    return false;
+                }
+                let (dx, dy) = portal_delta
+                    .unwrap_or_else(|| platform::relative_motion(x, y, previous, active.anchor));
+                active.x += dx;
+                active.y += dy;
+                let peer = &mut self.peers[active.peer];
+                let Screen {
+                    x: sx,
+                    y: sy,
+                    w: sw,
+                    h: sh,
+                    ..
+                } = peer.screen;
+                let exits = match active.side {
+                    Side::Right => active.x < 0.0 && (0.0..h).contains(&(sy + active.y)),
+                    Side::Left => active.x >= sw && (0.0..h).contains(&(sy + active.y)),
+                    Side::Bottom => active.y < 0.0 && (0.0..w).contains(&(sx + active.x)),
+                    Side::Top => active.y >= sh && (0.0..w).contains(&(sx + active.x)),
+                };
+                if exits {
+                    warp = Some(match active.side {
+                        Side::Right => (w - 3.0, sy + active.y),
+                        Side::Left => (2.0, sy + active.y),
+                        Side::Bottom => (sx + active.x, h - 3.0),
+                        Side::Top => (sx + active.x, 2.0),
+                    });
+                    self.leave();
+                } else {
+                    active.x = active.x.clamp(0.0, sw - 0.01);
+                    active.y = active.y.clamp(0.0, sh - 0.01);
+                    peer.position = Some((
+                        (active.x / sw * peer.size.0 as f64) as u32,
+                        (active.y / sh * peer.size.1 as f64) as u32,
+                    ));
+                    if portal_delta.is_none() && platform::needs_anchor() {
+                        warp = Some(active.anchor);
+                        active.warp_pending = true;
+                    }
+                }
+            } else if self.blocked_until <= Instant::now() {
+                for (index, peer) in self.peers.iter_mut().enumerate() {
+                    if !peer.online() {
+                        continue;
+                    }
+                    let Some(side) = peer.screen.portal(
+                        w,
+                        h,
+                        x,
+                        y,
+                        portal_delta.unwrap_or((x - previous.0, y - previous.1)).0,
+                        portal_delta.unwrap_or((x - previous.0, y - previous.1)).1,
+                    ) else {
+                        continue;
+                    };
+                    let screen = &peer.screen;
+                    let (px, py) = match side {
+                        Side::Right => (1.0, y - screen.y),
+                        Side::Left => (screen.w - 2.0, y - screen.y),
+                        Side::Bottom => (x - screen.x, 1.0),
+                        Side::Top => (x - screen.x, screen.h - 2.0),
+                    };
+                    let anchor = ((w / 2.0).floor(), (h / 2.0).floor());
+                    if portal_delta.is_none() {
+                        warp = Some(anchor);
+                    }
+                    peer.position = Some((
+                        (px / screen.w * peer.size.0 as f64) as u32,
+                        (py / screen.h * peer.size.1 as f64) as u32,
+                    ));
+                    self.active = Some(Handoff {
+                        peer: index,
+                        side,
+                        x: px,
+                        y: py,
+                        held: Vec::new(),
+                        anchor,
+                        warp_pending: platform::needs_anchor(),
+                        escape: EscapeTaps::default(),
+                    });
+                    break;
+                }
+            }
+            if let Some((x, y)) = warp {
+                if portal_delta.is_some() {
+                    self.release_position = Some((x, y));
+                } else {
+                    platform::warp(x, y);
+                }
+                return false;
+            }
+            return self.active.is_none();
+        }
+
+        if let Some(active) = &mut self.active {
+            if event == EventType::KeyPress(Key::Escape) && active.escape.press(Instant::now()) {
+                let anchor = active.anchor;
+                self.leave();
+                if portal_delta.is_some() {
+                    self.release_position = Some(anchor);
+                } else {
+                    self.swallow_escape_release = true;
+                    platform::warp(anchor.0, anchor.1);
+                }
+                eprintln!("Precy: control returned after five Escape presses");
+                return false;
+            }
+            if event == EventType::KeyRelease(Key::Escape) {
+                active.escape.release();
+            }
+            match event {
+                EventType::KeyPress(_) | EventType::ButtonPress(_) => {
+                    if !active.held.contains(&event) {
+                        active.held.push(event);
+                    }
+                }
+                EventType::KeyRelease(key) => {
+                    active.held.retain(|held| *held != EventType::KeyPress(key))
+                }
+                EventType::ButtonRelease(button) => active
+                    .held
+                    .retain(|held| *held != EventType::ButtonPress(button)),
+                _ => {}
+            }
+            self.peers[active.peer].push(event);
+            return false;
+        }
+        true
+    }
+}
+
+type CaptureSlot = Arc<Mutex<Option<Arc<Mutex<Host>>>>>;
+
+fn capture_slot() -> &'static CaptureSlot {
+    static SLOT: std::sync::OnceLock<CaptureSlot> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| Arc::new(Mutex::new(None)))
+}
+
+fn capture(status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    thread::spawn(move || {
+        let result = platform::grab(
+            |event| {
+                if let Some(host) = capture_slot().lock().unwrap().as_ref() {
+                    if !host.lock().unwrap().input(&event) {
+                        return None;
+                    }
+                }
+                Some(event)
+            },
+            stop,
+        );
+        RUNNING.store(false, Ordering::Release);
+        if let Err(error) = result {
+            eprintln!("Precy: Input capture failed: {error}");
+            *status.lock().unwrap() = format!("Input capture failed: {error}");
+        }
+    });
+}
+
+pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) -> Worker {
+    let layout = Arc::new(Mutex::new(None::<Vec<Screen>>));
+    let updates = layout.clone();
+    let mut worker = spawn(move |stop, status| {
+        let mut wire = Wire::new(0, &secret)?;
+        let mut peers = Vec::new();
+        let mut unresolved = Vec::new();
+        for (screen, address) in screens {
+            let addr = (address.as_str(), screen.port)
+                .to_socket_addrs()
+                .ok()
+                .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4));
+            if let Some(addr) = addr {
+                if peers.iter().any(|peer: &Peer| peer.addr == addr) {
+                    continue;
+                }
+                peers.push(Peer {
+                    screen,
+                    addr,
+                    challenge: None,
+                    reply: None,
+                    seq: 0,
+                    size: (1, 1),
+                    events: VecDeque::new(),
+                    next_event: 0,
+                    position: None,
+                });
+            } else {
+                unresolved.push(screen.name);
+            }
+        }
+        if peers.is_empty() {
+            return Err(format!(
+                "No client address resolved. {}",
+                unresolved.join(", ")
+            ));
+        }
+        let host = Arc::new(Mutex::new(Host {
+            peers,
+            active: None,
+            last: None,
+            enabled: true,
+            release_position: None,
+            swallow_escape_release: false,
+            size: (size.0 as f64, size.1 as f64),
+            blocked_until: Instant::now(),
+        }));
+        *capture_slot().lock().unwrap() = Some(host.clone());
+        *status.lock().unwrap() = "Host running · Esc ×5 returns control".into();
+        #[cfg(target_os = "linux")]
+        if platform::wayland() {
+            let (h, stop, status) = (host.clone(), stop.clone(), status.clone());
+            thread::spawn(move || {
+                let result = wayland::capture(h.clone(), stop);
+                h.lock().unwrap().leave();
+                if let Err(error) = result {
+                    eprintln!("Precy: Input capture failed: {error}");
+                    *status.lock().unwrap() = format!("Input capture failed: {error}");
+                }
+            });
+        } else {
+            capture(status.clone(), stop.clone());
+        }
+        #[cfg(not(target_os = "linux"))]
+        capture(status.clone(), stop.clone());
+        let mut tick = Instant::now();
+        let mut ticks: u64 = 0;
+        let mut reported = None;
+        while !stop.load(Ordering::Relaxed) {
+            {
+                let mut h = host.lock().unwrap();
+                if let Some(screens) = updates.lock().unwrap().take() {
+                    h.leave();
+                    for peer in &mut h.peers {
+                        if let Some(screen) = screens.iter().find(|screen| {
+                            screen.name == peer.screen.name && screen.port == peer.screen.port
+                        }) {
+                            peer.screen = screen.clone();
+                        }
+                    }
+                }
+                for _ in 0..128 {
+                    let Ok(received) = wire.receive() else {
+                        break;
+                    };
+                    let Some((
+                        addr,
+                        _,
+                        seq,
+                        Packet::Ready {
+                            host,
+                            challenge,
+                            width,
+                            height,
+                            ack,
+                        },
+                    )) = received
+                    else {
+                        continue;
+                    };
+                    if host != wire.session || width == 0 || height == 0 {
+                        continue;
+                    }
+                    let Some(peer) = h.peers.iter_mut().find(|peer| peer.addr == addr) else {
+                        continue;
+                    };
+                    if peer.challenge != Some(challenge) {
+                        if peer.online() {
+                            continue;
+                        }
+                        peer.challenge = Some(challenge);
+                        peer.events.clear();
+                        peer.next_event = 0;
+                        peer.seq = 0;
+                    }
+                    if seq > peer.seq {
+                        peer.seq = seq;
+                        peer.reply = Some(Instant::now());
+                        peer.size = (width, height);
+                        while peer
+                            .events
+                            .front()
+                            .is_some_and(|transition| transition.id <= ack)
+                        {
+                            peer.events.pop_front();
+                        }
+                    }
+                }
+                if let Some(active) = &h.active {
+                    let peer = &h.peers[active.peer];
+                    if !peer.online() || peer.events.len() > 512 {
+                        h.release_position = Some(active.anchor);
+                        h.leave();
+                        eprintln!("Precy: control returned after losing the client connection");
+                    }
+                }
+                for peer in &h.peers {
+                    if let Some(challenge) = peer.challenge.filter(|_| peer.online()) {
+                        wire.send(
+                            peer.addr,
+                            &Packet::Input {
+                                challenge,
+                                position: peer.position,
+                                events: peer.events.iter().take(32).copied().collect(),
+                            },
+                        );
+                    } else if ticks % 100 == 0 {
+                        wire.send(peer.addr, &Packet::Hello);
+                    }
+                }
+                if ticks % 250 == 0 {
+                    let mut message = status.lock().unwrap();
+                    if !message.starts_with("Input capture failed") {
+                        let online = h.peers.iter().filter(|p| p.online()).count();
+                        if reported != Some(online) {
+                            eprintln!(
+                                "Precy: {online}/{} authenticated clients online",
+                                h.peers.len()
+                            );
+                            reported = Some(online);
+                        }
+                        *message = format!(
+                            "{online}/{} clients online · Esc ×5 returns control",
+                            h.peers.len()
+                        );
+                        if !unresolved.is_empty() {
+                            message.push_str(&format!(" · Unresolved: {}", unresolved.join(", ")));
+                        }
+                    }
+                }
+            }
+            ticks += 1;
+            tick += TICK;
+            let now = Instant::now();
+            if tick > now {
+                thread::sleep(tick - now);
+            } else {
+                tick = now;
+            }
+        }
+        let mut h = host.lock().unwrap();
+        h.enabled = false;
+        h.leave();
+        Ok(())
+    });
+    worker.layout = Some(layout);
+    worker
+}
+
+#[cfg(target_os = "linux")]
+#[path = "wayland.rs"]
+mod wayland;
+
+pub fn probe(address: &str, port: u16, secret: &str) -> Result<(), String> {
+    let addr = (address, port)
+        .to_socket_addrs()
+        .map_err(|error| error.to_string())?
+        .find(SocketAddr::is_ipv4)
+        .ok_or("No IPv4 address resolved")?;
+    let mut wire = Wire::new(0, secret)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut attempt = Instant::now() - Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if attempt.elapsed() >= Duration::from_millis(50) {
+            wire.send(addr, &Packet::Hello);
+            attempt = Instant::now();
+        }
+        if let Ok(Some((
+            sender,
+            _,
+            _,
+            Packet::Ready {
+                host,
+                width,
+                height,
+                ..
+            },
+        ))) = wire.receive()
+        {
+            if sender == addr && host == wire.session {
+                println!("Authenticated UDP response from {addr} · {width} × {height}");
+                return Ok(());
+            }
+        }
+        thread::sleep(TICK);
+    }
+    Err(format!("No authenticated UDP response from {addr}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_requires_five_fast_distinct_presses() {
+        let mut escape = EscapeTaps::default();
+        let now = Instant::now();
+        assert!(!escape.press(now));
+        assert!(!escape.press(now + Duration::from_millis(20)));
+        escape.release();
+        let restart = now + Duration::from_millis(500);
+        for offset in [0, 80, 160, 240] {
+            assert!(!escape.press(restart + Duration::from_millis(offset)));
+            escape.release();
+        }
+        assert!(escape.press(restart + Duration::from_millis(320)));
+    }
+}
