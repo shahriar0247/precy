@@ -144,6 +144,8 @@ pub fn client_addr(section: &ClientSection) -> Result<SocketAddr> {
 }
 
 /// 64-hex pairing token (same entropy class as Python `secrets.token_hex(32)`).
+/// Host-side only — clients receive theirs through pairing.
+#[cfg(target_os = "linux")]
 pub fn generate_token() -> String {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).expect("system RNG");

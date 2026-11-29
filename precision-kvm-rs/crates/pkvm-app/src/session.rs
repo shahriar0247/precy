@@ -12,8 +12,12 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -42,6 +46,9 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(5);
 const MAX_BUFFERED: usize = 4096;
 const MAX_EVENT_AGE: Duration = Duration::from_millis(100);
 
+// Host-only variants stay dormant on non-Linux targets until M6 lands
+// their capture backends — allow(dead_code) there, warn on Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum SessionMsg {
     Status(String),
