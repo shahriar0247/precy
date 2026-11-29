@@ -65,6 +65,10 @@ impl InputDevice {
     }
 
     /// EVIOCGRAB — steal this device from the compositor while captured.
+    pub fn is_grabbed(&self) -> bool {
+        self.grabbed
+    }
+
     pub fn grab(&mut self) {
         if !self.grabbed && self.dev.grab().is_ok() {
             self.grabbed = true;

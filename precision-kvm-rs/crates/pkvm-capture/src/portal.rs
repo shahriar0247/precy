@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::Duration;
 
 use pkvm_protocol::geometry::Rect;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
@@ -37,6 +36,10 @@ pub struct Barrier {
 /// Events the portal thread reports back to the capture loop.
 #[derive(Debug)]
 pub enum PortalEvent {
+    /// Handshake done — the session handle Release() calls need. Sent as
+    /// soon as the session exists so the capture loop never blocks on the
+    /// (potentially consent-gated) negotiation.
+    Session(OwnedObjectPath),
     /// Session armed — barriers set, compositor will report crossings.
     Ready,
     /// `Activated`: cursor pressed a barrier. `(barrier_id, activation_id, x, y)`.
@@ -55,32 +58,36 @@ pub enum PortalEvent {
     Error(String),
 }
 
-/// Calls the capture loop can make into the portal (D-Bus, ~ms each).
+/// Calls the capture loop can make into the portal. The Release call runs
+/// on its own thread+connection — a wedged D-Bus can never freeze the
+/// capture loop (a grabbed mouse must always be releasable).
 pub struct PortalHandle {
-    conn: Connection,
     session: OwnedObjectPath,
-    /// Held open for the session's life — closing the EIS channel makes
-    /// GNOME disable capture.
-    _eis: Option<zbus::zvariant::OwnedFd>,
 }
 
 impl PortalHandle {
+    pub fn new(session: OwnedObjectPath) -> Self {
+        Self { session }
+    }
+
     /// Release a held activation, optionally warping the cursor (used to
     /// land the pointer at the re-entry point on return).
     pub fn release(&self, activation_id: u32, pos: Option<(f64, f64)>) {
-        let mut opts: HashMap<&str, Value> = HashMap::new();
-        opts.insert("activation_id", Value::from(activation_id));
-        if let Some((x, y)) = pos {
-            opts.insert("cursor_position", Value::from((x, y)));
-        }
-        let r: zbus::Result<()> = self
-            .ic()
-            .and_then(|p| p.call("Release", &(&self.session, opts)));
-        let _ = r;
-    }
-
-    fn ic(&self) -> zbus::Result<Proxy<'_>> {
-        Proxy::new(&self.conn, BUS, PATH, IFACE)
+        let session = self.session.clone();
+        let _ = thread::Builder::new()
+            .name("pkvm-portal-release".into())
+            .spawn(move || {
+                let mut opts: HashMap<&str, Value> = HashMap::new();
+                opts.insert("activation_id", Value::from(activation_id));
+                if let Some((x, y)) = pos {
+                    opts.insert("cursor_position", Value::from((x, y)));
+                }
+                let r = Connection::session().and_then(|conn| {
+                    Proxy::new(&conn, BUS, PATH, IFACE)
+                        .and_then(|p| p.call::<_, _, ()>("Release", &(&session, opts)))
+                });
+                let _ = r;
+            });
     }
 }
 
@@ -167,38 +174,23 @@ fn nonempty_array(res: &HashMap<String, OwnedValue>, key: &str) -> bool {
     }
 }
 
-/// Arm the InputCapture session on a dedicated thread. Blocks only while
-/// the D-Bus connection and `CreateSession2` answer (~ms); the consent
-/// dialog delay comes *after*, inside the thread, which reports through
-/// `events`.
-pub fn spawn(specs: Vec<Barrier>, events: Sender<PortalEvent>) -> Result<PortalHandle, String> {
+/// Arm the InputCapture session on a dedicated thread — NEVER blocks the
+/// caller. The consent dialog can hold the handshake for minutes, so all
+/// progress arrives through `events` (Session → Ready → Edge…).
+pub fn spawn(specs: Vec<Barrier>, events: Sender<PortalEvent>) -> Result<(), String> {
     if specs.is_empty() {
         return Err("no edge barriers".into());
     }
     let conn = Connection::session().map_err(|e| e.to_string())?;
-    let thread_conn = conn.clone();
-    let (setup_tx, setup_rx) = std::sync::mpsc::channel();
     thread::Builder::new()
         .name("pkvm-portal".into())
-        .spawn(move || run(thread_conn, specs, events, setup_tx))
+        .spawn(move || run(conn, specs, events))
         .map_err(|e| e.to_string())?;
-    let session = setup_rx
-        .recv_timeout(Duration::from_secs(15))
-        .map_err(|_| "portal session setup timed out".to_string())??;
-    Ok(PortalHandle {
-        conn,
-        session: session.0,
-        _eis: session.1,
-    })
+    Ok(())
 }
 
-fn run(
-    conn: Connection,
-    specs: Vec<Barrier>,
-    events: Sender<PortalEvent>,
-    setup_tx: Sender<Result<(OwnedObjectPath, Option<zbus::zvariant::OwnedFd>), String>>,
-) {
-    if let Err(e) = session_loop(&conn, specs, &events, setup_tx) {
+fn run(conn: Connection, specs: Vec<Barrier>, events: Sender<PortalEvent>) {
+    if let Err(e) = session_loop(&conn, specs, &events) {
         let _ = events.send(PortalEvent::Error(e));
     }
     let _ = events.send(PortalEvent::Closed);
@@ -243,7 +235,6 @@ fn session_loop(
     conn: &Connection,
     specs: Vec<Barrier>,
     events: &Sender<PortalEvent>,
-    setup_tx: Sender<Result<(OwnedObjectPath, Option<zbus::zvariant::OwnedFd>), String>>,
 ) -> Result<(), String> {
     let ic = Proxy::new(conn, BUS, PATH, IFACE).map_err(|e| e.to_string())?;
     let dbus = Proxy::new(conn, DBUS, "/org/freedesktop/DBus", DBUS).map_err(|e| e.to_string())?;
@@ -284,11 +275,12 @@ fn session_loop(
 
     match ic.call::<_, _, HashMap<String, OwnedValue>>("CreateSession2", &opts) {
         Ok(res) => {
-            session = Some(
-                res.get("session_handle")
-                    .and_then(|v| v.clone().try_into().ok())
-                    .ok_or("no session_handle in reply")?,
-            );
+            let s: OwnedObjectPath = res
+                .get("session_handle")
+                .and_then(|v| v.clone().try_into().ok())
+                .ok_or("no session_handle in reply")?;
+            let _ = events.send(PortalEvent::Session(s.clone()));
+            session = Some(s);
         }
         Err(e) if e.to_string().contains("UnknownMethod") => {
             // xdg-desktop-portal <1.19-exposed API: every call answers via a
@@ -365,6 +357,7 @@ fn session_loop(
                         .get("session_handle")
                         .and_then(|v| v.clone().try_into().ok())
                         .ok_or("no session_handle in CreateSession reply")?;
+                    let _ = events.send(PortalEvent::Session(s.clone()));
                     // v1 sessions are started at creation — Start is v2-only.
                     let (path, fd) = connect_eis_and_zones(&ic, &s)?;
                     session = Some(s);
@@ -395,7 +388,6 @@ fn session_loop(
                         .map_err(|e| e.to_string())?;
                     if !zones_ready {
                         zones_ready = true;
-                        let _ = setup_tx.send(Ok((s, eis.take())));
                         let _ = events.send(PortalEvent::Ready);
                     }
                 }
@@ -447,5 +439,8 @@ fn session_loop(
             break;
         }
     }
+    // The EIS fd must outlive the session loop's work — GNOME disables the
+    // session the moment the channel closes. Held in scope until we exit.
+    let _eis_keepalive = eis;
     Ok(())
 }

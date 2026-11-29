@@ -393,7 +393,7 @@ impl Loop {
                 self.apply(ctl);
             }
             if let Some(reason) = self.safety.tick()
-                && self.active
+                && (self.active || self.any_grabbed())
             {
                 self.emergency_stop(reason);
             }
@@ -440,6 +440,12 @@ impl Loop {
             }
             Ctl::Stop => self.stopping = true,
         }
+    }
+
+    /// Any device currently EVIOCGRAB'd — panic gestures must work whenever
+    /// input is held, not only while `active` is set.
+    fn any_grabbed(&self) -> bool {
+        self.devices.iter().any(|d| d.is_grabbed())
     }
 
     /// Fail-safe local control: ungrab devices and resume local input.
@@ -538,7 +544,7 @@ impl Loop {
         } else {
             self.keys.remove(&vk);
         }
-        if self.active
+        if (self.active || self.any_grabbed())
             && let Some(reason) = self.safety.key(vk, down)
         {
             self.emergency_stop(reason);
@@ -764,7 +770,7 @@ impl Loop {
             })
             .ok();
         match portal::spawn(specs, ptx) {
-            Ok(handle) => self.portal = Some(handle),
+            Ok(()) => {} // fully async — PortalEvent::Session delivers the handle
             Err(e) => {
                 // Arm failed — schedule a re-arm; evdev edges stay off.
                 self.portal_rearm_at = Some(Instant::now() + Duration::from_secs(1));
@@ -775,6 +781,9 @@ impl Loop {
 
     fn portal_event(&mut self, ev: PortalEvent) {
         match ev {
+            PortalEvent::Session(s) => {
+                self.portal = Some(portal::PortalHandle::new(s));
+            }
             PortalEvent::Ready => {
                 self.portal_rearms = 0;
                 self.portal_rearm_at = None;

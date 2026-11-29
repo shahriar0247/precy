@@ -41,8 +41,9 @@ use tracing::warn;
 /// responsive without a busy loop.
 const IDLE_FLUSH: Duration = Duration::from_millis(250);
 /// A link that owns the input grab but has been silent this long is dead —
-/// close it so the grab releases (Python `_watchdog`, 5.0s).
-const SILENCE_LIMIT: Duration = Duration::from_secs(5);
+/// close it so the grab releases. Keepalives arrive ~10x faster than this;
+/// 5s felt like a hard freeze, 2.5s is unreachable by jitter alone.
+const SILENCE_LIMIT: Duration = Duration::from_millis(2500);
 const MAX_BUFFERED: usize = 4096;
 const MAX_EVENT_AGE: Duration = Duration::from_millis(100);
 
