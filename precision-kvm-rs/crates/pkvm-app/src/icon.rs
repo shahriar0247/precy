@@ -2,8 +2,10 @@
 //! a programmatic RGBA render for the tray (StatusNotifierItem wants pixels,
 //! not an icon name — same motif rendered at 48px).
 
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
 use anyhow::Result;
 
 pub const APP_ID: &str = "io.github.shahriar0247.PrecisionKVM";

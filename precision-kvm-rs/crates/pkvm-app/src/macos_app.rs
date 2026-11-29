@@ -12,7 +12,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::NSTimer;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, TrayIconBuilder};
 
 use crate::config::{self, Config};
 use crate::icon;
@@ -209,16 +209,6 @@ pub fn run() -> Result<()> {
         status: "idle".into(),
     }));
 
-    // NSApp's run loop stays on the main thread — an NSTimer drains the
-    // session/menu channels there (block must be Send; state is Arc<Mutex>).
-    let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
-        if let Ok(mut a) = state.lock() {
-            a.tick();
-        }
-    });
-    let _timer =
-        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.15, true, &block) };
-
     // Auto-start when the config already carries a working pairing — the
     // daemon-equivalent behaviour users expect from a menu-bar agent.
     {
@@ -227,6 +217,17 @@ pub fn run() -> Result<()> {
             a.toggle_session();
         }
     }
+
+    // NSApp's run loop stays on the main thread — an NSTimer drains the
+    // session/menu channels there (block must be Send; state is Arc<Mutex>).
+    let tick_state = Arc::clone(&state);
+    let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
+        if let Ok(mut a) = tick_state.lock() {
+            a.tick();
+        }
+    });
+    let _timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.15, true, &block) };
 
     app.run();
     Ok(())
