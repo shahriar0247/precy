@@ -19,9 +19,10 @@ use core_foundation::dictionary::CFDictionary;
 use core_foundation::string::CFString;
 use core_graphics::display::{CGDisplay, CGPoint};
 use core_graphics::event::{
-    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGScrollEventUnit, EventField,
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, EventField, ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use foreign_types::ForeignType;
 
 use pkvm_protocol::keymap::{swap_ctrl_cmd_vk, wire_to_mac};
 use pkvm_protocol::{Event, PeerSettings};
@@ -34,14 +35,14 @@ const RETURN_PUSH: f64 = 80.0;
 const PRKV_USERDATA: i64 = 0x50524B56;
 
 #[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXIsProcessTrustedWithOptions(options: core_foundation::dictionary::CFDictionaryRef)
     -> bool;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     /// Raw variant accepting any CGMouseButton index — the safe wrapper's
     /// `CGMouseButton` enum stops at Center, but buttons 3/4 (x1/x2) are
     /// real inputs the host can send.
@@ -245,9 +246,9 @@ impl MacEmulate {
             return Ok(());
         }
         let unit = if self.pixel_scroll {
-            CGScrollEventUnit::Pixel
+            ScrollEventUnit::PIXEL
         } else {
-            CGScrollEventUnit::Line
+            ScrollEventUnit::LINE
         };
         let ev = CGEvent::new_scroll_event(self.source.clone(), unit, 2, y as i32, -x as i32, 0)
             .map_err(|_| EmulateError::Device("CGEventCreateScrollWheelEvent failed".into()))?;
@@ -496,3 +497,9 @@ impl Drop for MacEmulate {
         self.release_all();
     }
 }
+
+// SAFETY: every touch of the CGEventSource/CF objects is under `&mut self`
+// (no aliasing), and CGEventPost is documented as callable from any
+// thread — Send is only needed so the session can move the emulator to its
+// reader thread once.
+unsafe impl Send for MacEmulate {}
