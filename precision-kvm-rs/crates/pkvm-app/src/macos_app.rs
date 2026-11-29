@@ -94,8 +94,8 @@ impl App {
             self.status_item.set_text("PrecisionKVM — stopped");
             return;
         }
-        match self.cfg.role.as_str() {
-            "host" => {
+        match self.cfg.role.as_deref() {
+            Some("host") => {
                 self.status_item
                     .set_text("PrecisionKVM — host capture isn't available on macOS yet");
             }
@@ -134,7 +134,7 @@ impl App {
     }
 
     fn set_role(&mut self, role: &str) {
-        self.cfg.role = role.to_string();
+        self.cfg.role = Some(role.to_string());
         let _ = config::save(&self.cfg);
         self.role_client.set_checked(role == "client");
         self.role_host.set_checked(role == "host");
@@ -164,14 +164,14 @@ pub fn run() -> Result<()> {
         ID_ROLE_CLIENT,
         "Client — receive input from the host",
         true,
-        cfg.role == "client",
+        cfg.role.as_deref() == Some("client"),
         None,
     );
     let role_host = CheckMenuItem::with_id(
         ID_ROLE_HOST,
         "Host — share this Mac's input (pending macOS capture)",
         true,
-        cfg.role == "host",
+        cfg.role.as_deref() == Some("host"),
         None,
     );
     let start_item = MenuItem::with_id(ID_START, "Start sharing", true, None);
@@ -223,7 +223,7 @@ pub fn run() -> Result<()> {
     // daemon-equivalent behaviour users expect from a menu-bar agent.
     {
         let mut a = state.lock().unwrap();
-        if a.cfg.role == "client" && a.cfg.client.host.is_some() {
+        if a.cfg.role.as_deref() == Some("client") && a.cfg.client.host.is_some() {
             a.toggle_session();
         }
     }
