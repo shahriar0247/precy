@@ -28,18 +28,57 @@ pub struct HostSection {
     pub side: String,
     /// Pairing token (>=32 chars) — written by the pairing flow.
     pub token: Option<String>,
+    /// Expected client address hint (pairing-file default).
+    pub peer: String,
+    /// SSH target for "Install via SSH…" (M7 deploy).
+    pub ssh_target: String,
     /// Layout boxes: peer name -> [x, y, w, h] in the virtual topology.
     pub peers: std::collections::HashMap<String, [i32; 4]>,
+    /// Default box size for a newly added client.
+    pub peer_size: [i32; 2],
     pub peer_align: f64,
     pub peer_span: f64,
     pub mouse_hz: u32,
+    /// Kept for UI parity — the transport is always DTLS; there is no
+    /// plaintext mode to toggle.
+    pub tls: bool,
+    /// mDNS advertise (M7 — persisted now so clients can browse later).
+    pub discovery: bool,
     pub emergency_escape_seconds: f64,
-    pub touchpad_gain: f64,
-    /// Stamped onto every Activate (per-client tuning, keymap preset).
+
+    // --- Inputs -------------------------------------------------------------
+    pub mouse_mode: String, // "raw" | "system"
     pub gain: f64,
+    pub touchpad_gain: f64,
     pub scroll_gain: f64,
+    pub scroll_gain_x: f64,
+    pub scroll_gain_y: f64,
+    pub scroll_invert_x: bool,
+    pub scroll_invert_y: bool,
+    pub scroll_mode: String, // "pixel" | "line"
+    pub gesture_bridge: bool,
+    pub native_touchpad: bool,
+
+    // --- Keys ---------------------------------------------------------------
     pub swap_ctrl_cmd: bool,
     pub keymap_preset: Option<String>,
+    /// Custom key remaps: PC physical key -> destination key name.
+    pub keymap: std::collections::HashMap<String, String>,
+
+    // --- Client-side tweaks (stamped onto Activate) --------------------------
+    pub smooth_scroll: bool,
+    pub smooth_scroll_ms: u32,
+    pub smooth_scroll_hz: u32,
+    pub windows_home_end: bool,
+    pub windows_word_nav: bool,
+    pub win_mouse_accel_off: bool,
+    pub win_lock_on_return: bool,
+
+    // --- Sharing -------------------------------------------------------------
+    pub clipboard_enabled: bool,
+    pub clipboard_max_mb: u32,
+    pub mac_mode: bool,
+    pub lock_sync: bool,
 }
 
 impl Default for HostSection {
@@ -48,16 +87,41 @@ impl Default for HostSection {
             port: DEFAULT_PORT,
             side: "right".into(),
             token: None,
+            peer: String::new(),
+            ssh_target: String::new(),
             peers: Default::default(),
+            peer_size: [1920, 1080],
             peer_align: 0.5,
             peer_span: 0.6,
             mouse_hz: 120,
+            tls: true,
+            discovery: true,
             emergency_escape_seconds: 1.5,
-            touchpad_gain: 1.0,
+            mouse_mode: "raw".into(),
             gain: 1.0,
+            touchpad_gain: 1.0,
             scroll_gain: 1.0,
+            scroll_gain_x: 1.0,
+            scroll_gain_y: 1.0,
+            scroll_invert_x: false,
+            scroll_invert_y: false,
+            scroll_mode: "pixel".into(),
+            gesture_bridge: true,
+            native_touchpad: false,
             swap_ctrl_cmd: false,
-            keymap_preset: None,
+            keymap_preset: Some("option_cmd".into()),
+            keymap: Default::default(),
+            smooth_scroll: true,
+            smooth_scroll_ms: 60,
+            smooth_scroll_hz: 120,
+            windows_home_end: true,
+            windows_word_nav: true,
+            win_mouse_accel_off: false,
+            win_lock_on_return: false,
+            clipboard_enabled: true,
+            clipboard_max_mb: 128,
+            mac_mode: false,
+            lock_sync: true,
         }
     }
 }
@@ -186,8 +250,20 @@ pub fn host_session_config(
         peer_settings: PeerSettings {
             gain: Some(h.gain),
             scroll_gain: Some(h.scroll_gain),
-            swap_ctrl_cmd: Some(h.swap_ctrl_cmd),
+            scroll_gain_x: Some(h.scroll_gain_x),
+            scroll_gain_y: Some(h.scroll_gain_y),
+            scroll_invert_x: Some(h.scroll_invert_x),
+            scroll_invert_y: Some(h.scroll_invert_y),
+            scroll_mode: Some(h.scroll_mode.clone()),
             keymap_preset: h.keymap_preset.clone(),
+            smooth_scroll: Some(h.smooth_scroll),
+            smooth_scroll_ms: Some(h.smooth_scroll_ms),
+            smooth_scroll_hz: Some(h.smooth_scroll_hz),
+            windows_home_end: Some(h.windows_home_end),
+            windows_word_nav: Some(h.windows_word_nav),
+            win_mouse_accel_off: Some(h.win_mouse_accel_off),
+            win_lock_on_return: Some(h.win_lock_on_return),
+            swap_ctrl_cmd: Some(h.swap_ctrl_cmd),
             ..Default::default()
         },
         buffer_hz: h.mouse_hz,

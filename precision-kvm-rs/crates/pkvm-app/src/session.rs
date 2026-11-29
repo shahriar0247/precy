@@ -61,6 +61,19 @@ pub enum SessionMsg {
     },
     /// Input grab moved to the named peer, or back to local (None).
     Active(Option<String>),
+    /// Periodic snapshot of live links for the UI's client list +
+    /// latency graph (host: one per peer; client: the single host link).
+    Links(Vec<LinkInfo>),
+}
+
+/// One row of the UI's client list.
+#[derive(Debug, Clone)]
+pub struct LinkInfo {
+    pub name: String,
+    pub addr: String,
+    pub rtt_ms: Option<f64>,
+    /// Currently holding the input grab (host-side only).
+    pub active: bool,
 }
 
 type StatusTx = mpsc::UnboundedSender<SessionMsg>;
@@ -171,6 +184,26 @@ impl Shared {
             .iter()
             .find(|l| l.id == id)
             .cloned()
+    }
+
+    /// Snapshot of live links for the UI's client list + latency graph.
+    fn link_infos(&self) -> Vec<LinkInfo> {
+        let active = *self.active.lock().unwrap();
+        self.links
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|l| LinkInfo {
+                name: l.name.lock().unwrap().clone(),
+                addr: l.addr.to_string(),
+                rtt_ms: l.link.rtt().map(|d| d.as_secs_f64() * 1000.0),
+                active: active == Some(l.id),
+            })
+            .collect()
+    }
+
+    fn push_links(&self) {
+        let _ = self.tx.send(SessionMsg::Links(self.link_infos()));
     }
 
     /// Route a layout-box name to its link — port of `_link_for`.
@@ -322,6 +355,7 @@ impl Shared {
                 name
             },
         });
+        self.push_links();
     }
 
     fn unlink_by_id(&self, id: u64) {
@@ -399,6 +433,7 @@ impl Shared {
             name,
             addr: hello.addr,
         });
+        self.push_links();
 
         // Writer thread — EventBuffer pump (sync condvar pacing).
         {
@@ -508,10 +543,16 @@ impl HostSession {
             shared.cfg.edge.side
         ));
 
+        let mut tick = 0u32;
         while !shared.stop.load(Ordering::Relaxed) {
             tokio::select! {
                 biased;
-                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                    tick += 1;
+                    if tick.is_multiple_of(5) {
+                        shared.push_links();
+                    }
+                }
                 Some(ev) = cap_rx.recv() => shared.on_capture_event(ev),
                 pd = hub.accept() => {
                     match pd {
@@ -585,6 +626,12 @@ async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Res
         .await?,
     );
     status(tx, format!("Connected to {}", cfg.addr));
+    let _ = tx.send(SessionMsg::Links(vec![LinkInfo {
+        name: cfg.name.clone(),
+        addr: cfg.addr.to_string(),
+        rtt_ms: link.rtt().map(|d| d.as_secs_f64() * 1000.0),
+        active: false,
+    }]));
 
     // Return path: return-edge pushes + hello ride the client's own buffer.
     let buffer = Arc::new(EventBuffer::new(120, MAX_BUFFERED, MAX_EVENT_AGE));
@@ -636,6 +683,7 @@ async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Res
     };
 
     let mut ignored: HashSet<String> = HashSet::new();
+    let mut tick = 0u32;
     loop {
         if stop.load(Ordering::Relaxed) {
             link.close().await;
@@ -643,7 +691,18 @@ async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Res
         }
         let frame = tokio::select! {
             f = link.recv_frame() => f,
-            _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                tick += 1;
+                if tick.is_multiple_of(20) {
+                    let _ = tx.send(SessionMsg::Links(vec![LinkInfo {
+                        name: cfg.name.clone(),
+                        addr: cfg.addr.to_string(),
+                        rtt_ms: link.rtt().map(|d| d.as_secs_f64() * 1000.0),
+                        active: false,
+                    }]));
+                }
+                continue;
+            }
         };
         let Some(frame) = frame else { break };
         match frame {
@@ -671,6 +730,7 @@ async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Res
     watchdog.abort();
     emu.release_all();
     buffer.close();
+    let _ = tx.send(SessionMsg::Links(Vec::new()));
     Ok(())
 }
 

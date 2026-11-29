@@ -12,6 +12,10 @@ mod config;
 #[cfg(target_os = "linux")]
 mod gui;
 #[cfg(target_os = "linux")]
+mod gui_canvas;
+#[cfg(target_os = "linux")]
+mod gui_pages;
+#[cfg(target_os = "linux")]
 mod icon;
 mod session;
 #[cfg(target_os = "linux")]
@@ -239,6 +243,7 @@ mod daemon {
                     SessionMsg::PeerDisconnected { name } => info!("client gone: {name}"),
                     SessionMsg::Active(Some(p)) => info!("sharing input → {p}"),
                     SessionMsg::Active(None) => info!("input back to local"),
+                    SessionMsg::Links(_) => {}
                 }
             }
         });
