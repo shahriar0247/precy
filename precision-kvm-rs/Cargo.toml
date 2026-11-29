@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Ahmed Shahriar"]
+
+[workspace.dependencies]
+pkvm-protocol = { path = "crates/pkvm-protocol" }
+pkvm-net = { path = "crates/pkvm-net" }
+pkvm-capture = { path = "crates/pkvm-capture" }
+pkvm-emulate = { path = "crates/pkvm-emulate" }
+pkvm-app = { path = "crates/pkvm-app" }
+
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+clap = { version = "4", features = ["derive"] }
+
+[profile.dev.package."*"]
+opt-level = 1

@@ -1,0 +1,20 @@
+[package]
+name = "pkvm-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UDP/DTLS transport + send-side EventBuffer for PrecisionKVM"
+
+[dependencies]
+pkvm-protocol = { workspace = true }
+postcard = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+dimpl = { version = "0.9", default-features = false, features = ["rust-crypto"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+subtle = "2"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
