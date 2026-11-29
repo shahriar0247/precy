@@ -482,16 +482,22 @@ fn wire_pairing(gui: &Rc<Gui>) {
         let btn = gui.pages.fields.portal_btn.clone();
         let gui = gui.clone();
         btn.connect_clicked(move |_| {
-            let guard = gui.session_stop.lock().unwrap();
-            match guard.as_ref() {
-                Some(SessionStop::Host(s)) => {
-                    s.rearm_portal();
-                    gui.toast.add_toast(adw::Toast::new(
-                        "Permission request sent — approve the system dialog",
-                    ));
+            #[cfg(target_os = "linux")]
+            {
+                let guard = gui.session_stop.lock().unwrap();
+                match guard.as_ref() {
+                    Some(SessionStop::Host(s)) => {
+                        s.rearm_portal();
+                        gui.toast.add_toast(adw::Toast::new(
+                            "Permission request sent — approve the system dialog",
+                        ));
+                    }
+                    _ => gui.toast.add_toast(adw::Toast::new("Start sharing first")),
                 }
-                _ => gui.toast.add_toast(adw::Toast::new("Start sharing first")),
             }
+            #[cfg(not(target_os = "linux"))]
+            gui.toast
+                .add_toast(adw::Toast::new("Host capture is Linux-only for now"));
         });
     }
 }
