@@ -54,15 +54,67 @@ unsafe extern "C" {
     ) -> core_graphics::sys::CGEventRef;
 }
 
-/// Ask macOS to trust us (shows the Accessibility prompt once), then report.
-fn accessibility_granted() -> bool {
+/// Silent `AXIsProcessTrusted`.
+fn ax_trusted() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// Prompting variant — must be cooldown-gated by the caller.
+fn ax_trusted_prompting() -> bool {
     let key = CFString::from_static_string("AXTrustedCheckOptionPrompt");
     let dict =
         CFDictionary::from_CFType_pairs(&[(key.as_CFType(), CFBoolean::true_value().as_CFType())]);
-    unsafe {
-        let _ = AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef());
-        AXIsProcessTrusted()
+    unsafe { AXIsProcessTrustedWithOptions(dict.as_concrete_TypeRef()) }
+}
+
+/// Python `AX_REPROMPT_SECONDS` — the OS prompt may show at most once per
+/// week; a launchd respawn or reconnect retry must not re-trigger it.
+const AX_REPROMPT_SECONDS: u64 = 7 * 24 * 3600;
+
+fn ax_prompt_stamp() -> Option<std::path::PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    Some(
+        std::env::var("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from(home).join(".config"))
+            .join("pkvm/ax-requested"),
+    )
+}
+
+/// Port of `accessibility_request` + the 15s poll from `run_client`:
+/// silent preflight first (picks up grants made since the last prompt),
+/// then one cooldown-gated OS prompt, then poll silently — TCC can report
+/// a fresh grant a beat late.
+fn accessibility_trusted() -> bool {
+    if ax_trusted() {
+        return true;
     }
+    let last_prompt = ax_prompt_stamp()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if now.saturating_sub(last_prompt) >= AX_REPROMPT_SECONDS {
+        if let Some(p) = ax_prompt_stamp() {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(&p, now.to_string());
+        }
+        if ax_trusted_prompting() {
+            return true;
+        }
+    }
+    for _ in 0..15 {
+        if ax_trusted() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    ax_trusted()
 }
 
 /// Held mac keycode → its `CGEventFlags` bit (Python `_flags` mask_map).
@@ -113,10 +165,11 @@ pub struct MacEmulate {
 
 impl MacEmulate {
     pub fn new(side: Side, return_tx: Sender<ReturnInfo>) -> Result<Self, EmulateError> {
-        if !accessibility_granted() {
+        if !accessibility_trusted() {
             return Err(EmulateError::Permission(
                 "Accessibility permission required — enable this app in \
-                 System Settings → Privacy & Security → Accessibility, then restart"
+                 System Settings → Privacy & Security → Accessibility; \
+                 the client reconnects on its own once granted"
                     .into(),
             ));
         }
