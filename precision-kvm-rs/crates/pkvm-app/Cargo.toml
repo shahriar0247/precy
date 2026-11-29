@@ -20,17 +20,16 @@ gethostname = "1"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# Host capture + GTK GUI are Linux-only until M6 lands the other backends.
+# Host capture is Linux-only until M6 lands the other backends.
 [target.'cfg(target_os = "linux")'.dependencies]
 pkvm-capture = { workspace = true }
-gtk = { version = "0.10", package = "gtk4", features = ["v4_10"] }
-adw = { version = "0.8", package = "libadwaita", features = ["v1_4"] }
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
 
-# Native menu-bar app (NSApplication + NSStatusItem) on macOS.
+# The GTK4/libadwaita UI builds on both unix desktops.
+[target.'cfg(unix)'.dependencies]
+gtk = { version = "0.10", package = "gtk4", features = ["v4_10"] }
+adw = { version = "0.8", package = "libadwaita", features = ["v1_4"] }
+
+# NSStatusItem on macOS (the same `tray.rs` drives both platforms).
 [target.'cfg(target_os = "macos")'.dependencies]
 tray-icon = { version = "0.25", default-features = false }
-objc2 = "0.6"
-objc2-app-kit = "0.3"
-objc2-foundation = { version = "0.3", features = ["NSTimer", "block2"] }
-block2 = "0.6"

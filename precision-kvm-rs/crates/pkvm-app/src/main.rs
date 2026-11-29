@@ -9,18 +9,16 @@ use clap::{Args, Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 mod config;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod gui;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod gui_canvas;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod gui_pages;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 mod icon;
-#[cfg(target_os = "macos")]
-mod macos_app;
 mod session;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod tray;
 
 #[derive(Parser)]
@@ -77,11 +75,9 @@ fn main() -> Result<()> {
         .init();
 
     match Cli::parse().command.unwrap_or(Commands::Gui) {
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         Commands::Gui => gui::run(),
-        #[cfg(target_os = "macos")]
-        Commands::Gui => macos_app::run(),
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(not(unix))]
         Commands::Gui => {
             anyhow::bail!("the GUI isn't available on this platform yet — use `pkvm daemon`")
         }

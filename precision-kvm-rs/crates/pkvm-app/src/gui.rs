@@ -67,6 +67,7 @@ struct Gui {
 }
 
 pub fn run() -> Result<()> {
+    #[cfg(target_os = "linux")]
     if let Err(e) = icon::ensure_desktop_entry() {
         tracing::warn!(%e, "desktop entry install failed");
     }
@@ -308,6 +309,12 @@ fn start_session(gui: Rc<Gui>) {
                     }
                 });
                 match role.as_str() {
+                    #[cfg(target_os = "macos")]
+                    "host" => {
+                        let _ = sess_tx.send(SessionMsg::Status(
+                            "Host capture isn't available on macOS yet — pick Client".into(),
+                        ));
+                    }
                     #[cfg(target_os = "linux")]
                     "host" => {
                         // No persisted token → generate + save so the pairing
