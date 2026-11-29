@@ -304,7 +304,7 @@ impl Shared {
                 let _ = self.tx.send(SessionMsg::Active(None));
             }
             CaptureEvent::Emergency(reason) => self.emergency_stop(reason),
-            CaptureEvent::Error(msg) => self.status(msg),
+            CaptureEvent::Status(msg) | CaptureEvent::Error(msg) => self.status(msg),
         }
     }
 
@@ -518,6 +518,12 @@ impl HostSession {
     /// Flip from another task/thread — the run loop exits within ~200ms.
     pub fn request_stop(&self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Re-attempt the InputCapture session — re-triggers the compositor's
+    /// consent dialog (the UI's "ask nicely" button).
+    pub fn rearm_portal(&self) {
+        self.shared.capture.lock().unwrap().rearm_portal();
     }
 
     /// Main loop: capture events + hub accepts until `request_stop`.

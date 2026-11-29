@@ -7,11 +7,13 @@ use std::path::PathBuf;
 use anyhow::Result;
 
 pub const APP_ID: &str = "io.github.shahriar0247.PrecisionKVM";
+#[cfg(target_os = "linux")]
 const SVG: &str = include_str!("../assets/pkvm.svg");
 
 /// Idempotent user-level install (~/.local/share — no root): the desktop
 /// file gives the dock a name+icon for our `application_id`; Exec points at
 /// the running binary so the icon actually launches something.
+#[cfg(target_os = "linux")]
 pub fn ensure_desktop_entry() -> Result<()> {
     let icons = data_dir()?.join("icons/hicolor/scalable/apps");
     std::fs::create_dir_all(&icons)?;
@@ -44,6 +46,7 @@ pub fn ensure_desktop_entry() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn data_dir() -> Result<PathBuf> {
     if let Ok(dir) = std::env::var("XDG_DATA_HOME") {
         return Ok(PathBuf::from(dir));

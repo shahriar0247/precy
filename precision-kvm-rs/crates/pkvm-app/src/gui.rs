@@ -469,6 +469,24 @@ fn wire_pairing(gui: &Rc<Gui>) {
             import_pairing(&gui, &text);
         });
     }
+
+    // Host → re-ask the compositor for edge-capture consent
+    {
+        let btn = gui.pages.fields.portal_btn.clone();
+        let gui = gui.clone();
+        btn.connect_clicked(move |_| {
+            let guard = gui.session_stop.lock().unwrap();
+            match guard.as_ref() {
+                Some(SessionStop::Host(s)) => {
+                    s.rearm_portal();
+                    gui.toast.add_toast(adw::Toast::new(
+                        "Permission request sent — approve the system dialog",
+                    ));
+                }
+                _ => gui.toast.add_toast(adw::Toast::new("Start sharing first")),
+            }
+        });
+    }
 }
 
 fn import_pairing(gui: &Rc<Gui>, text: &str) {

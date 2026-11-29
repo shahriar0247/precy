@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Callable, TYPE_CHECKING
 
-from . import __version__
+from . import __version__, priority
 from .config import identity, state_dir
 from .clipboard import ClipboardClient, ClipboardServer
 from .transport import (BackpressureError, EventBuffer, FramedSocket, PlainListener,
@@ -356,6 +356,7 @@ class HostSession:
     def _serve(self, link: _PeerLink):
         """Serve one connected client until it drops; the accept loop is free
         to take more clients meanwhile."""
+        priority.boost("wire")  # reads the peer's return-path events
         writer = threading.Thread(target=self._writer, args=(link,), daemon=True,
                                   name="kvm-peer-writer")
         writer.start()
@@ -390,6 +391,7 @@ class HostSession:
                 self._workers.remove(writer)
 
     def _writer(self, link: _PeerLink):
+        priority.boost("input")  # ships input events to the peer
         try:
             if link.sender:
                 link.sender.run()
@@ -552,6 +554,7 @@ def _reachable(host: str, port: int, timeout: float = 0.6) -> bool:
 
 def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
                config_path=None, on_cross=None, prompt_accessibility: bool = True):
+    priority.boost_process()  # one-time lift — every child inherits the edge
     if sys.platform == "darwin":
         from .mac import MacInjector as Injector
         # Poll rather than fail instantly: TCC can report a fresh grant a beat
@@ -613,6 +616,7 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
         buffer.put({"type": "hello", "name": config.get("name") or socket.gethostname()})
 
         def write():
+            priority.boost("wire")
             try:
                 sender.run()
             except Exception:
@@ -683,6 +687,7 @@ def run_client(config: dict, connect_timeout=3, stop_event=None, status=print,
             worker.start()
             workers.append(worker)
         status("Connected. Ctrl+Alt+F12 returns locally; hold Esc to stop the PC host.")
+        priority.boost("input")  # this thread parses the wire AND injects
         Receiver(channel, receive, injector.release_all,
                  on_message=on_message).run()
     finally:

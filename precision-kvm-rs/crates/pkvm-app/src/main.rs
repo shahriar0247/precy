@@ -15,8 +15,10 @@ mod gui;
 mod gui_canvas;
 #[cfg(target_os = "linux")]
 mod gui_pages;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod icon;
+#[cfg(target_os = "macos")]
+mod macos_app;
 mod session;
 #[cfg(target_os = "linux")]
 mod tray;
@@ -77,9 +79,11 @@ fn main() -> Result<()> {
     match Cli::parse().command.unwrap_or(Commands::Gui) {
         #[cfg(target_os = "linux")]
         Commands::Gui => gui::run(),
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        Commands::Gui => macos_app::run(),
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Commands::Gui => {
-            anyhow::bail!("the GTK GUI is Linux-only until M6 — use `pkvm daemon` here")
+            anyhow::bail!("the GUI isn't available on this platform yet — use `pkvm daemon`")
         }
         Commands::Daemon(args) => daemon::run(args),
         Commands::Cli => {
@@ -119,6 +123,7 @@ mod test_capture {
                     }
                     CaptureEvent::Deactivate => "DEACTIVATE".into(),
                     CaptureEvent::Emergency(r) => format!("EMERGENCY {r}"),
+                    CaptureEvent::Status(s) => format!("status {s}"),
                     CaptureEvent::Error(e) => format!("ERROR {e}"),
                 };
                 println!("{line}");

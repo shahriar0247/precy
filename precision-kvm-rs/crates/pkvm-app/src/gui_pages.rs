@@ -106,6 +106,7 @@ pub struct Fields {
     pub export_btn: gtk::Button,
     pub import_btn: gtk::Button,
     pub paste_btn: gtk::Button,
+    pub portal_btn: gtk::Button,
 }
 
 const HZS: &[&str] = &["60", "120", "144", "240", "500", "1000"];
@@ -416,6 +417,17 @@ pub fn build(cfg: Rc<RefCell<Config>>) -> Pages {
     ssh_target.set_text(&c.host.ssh_target);
     link_group.add(&peer);
     link_group.add(&ssh_target);
+    let portal_row = adw::ActionRow::builder()
+        .title("Compositor edge detection")
+        .subtitle(
+            "On Wayland, asks the compositor for exact edge crossings — \
+             approve the system dialog once",
+        )
+        .build();
+    let portal_btn = gtk::Button::with_label("Ask for permission");
+    portal_btn.set_valign(gtk::Align::Center);
+    portal_row.add_suffix(&portal_btn);
+    link_group.add(&portal_row);
     conn.add(&link_group);
     host_only.push(link_group.upcast());
 
@@ -761,6 +773,7 @@ pub fn build(cfg: Rc<RefCell<Config>>) -> Pages {
             export_btn,
             import_btn,
             paste_btn,
+            portal_btn,
         },
         topology,
         host_only,

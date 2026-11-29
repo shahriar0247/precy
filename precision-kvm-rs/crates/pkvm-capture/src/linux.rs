@@ -45,10 +45,15 @@ const VK_F12: u16 = 0x7B;
 /// Control messages — the public `Capture` methods marshal onto the poll
 /// loop thread so device state is only ever touched there.
 enum Ctl {
-    Release { nx: Option<f64>, ny: Option<f64> },
+    Release {
+        nx: Option<f64>,
+        ny: Option<f64>,
+    },
     PeerConnected(bool),
     ResetEmergency,
     Portal(PortalEvent),
+    /// UI asked for the compositor consent flow again after give-up.
+    RearmPortal,
     Stop,
 }
 
@@ -138,6 +143,14 @@ impl LinuxCapture {
     pub fn reset_emergency(&mut self) {
         if let Some(c) = &self.ctl {
             c.send(Ctl::ResetEmergency);
+        }
+    }
+
+    /// Re-attempt the InputCapture session — re-triggers the compositor's
+    /// consent dialog. For the UI's "ask nicely" button after give-up.
+    pub fn rearm_portal(&mut self) {
+        if let Some(c) = &self.ctl {
+            c.send(Ctl::RearmPortal);
         }
     }
 }
@@ -419,6 +432,12 @@ impl Loop {
                 self.safety.reset();
             }
             Ctl::Portal(ev) => self.portal_event(ev),
+            Ctl::RearmPortal => {
+                self.portal_possible = true;
+                self.portal_rearms = 0;
+                self.portal = None;
+                self.arm_portal();
+            }
             Ctl::Stop => self.stopping = true,
         }
     }
@@ -759,6 +778,9 @@ impl Loop {
             PortalEvent::Ready => {
                 self.portal_rearms = 0;
                 self.portal_rearm_at = None;
+                self.emit(CaptureEvent::Status(
+                    "Compositor edge capture enabled — crossings are exact".into(),
+                ));
             }
             PortalEvent::Edge {
                 barrier_id,

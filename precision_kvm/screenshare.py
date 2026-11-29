@@ -19,6 +19,7 @@ import time
 from collections import deque
 from typing import Callable
 
+from . import priority
 from .config import state_dir
 from .transport import (FramedSocket, ProtocolError, TLSListener, PlainListener,
                         authenticate, connect)
@@ -341,6 +342,7 @@ class ScreenShareServer:
 
     def _udp_decode(self):
         """ffmpeg demuxes UDP MPEG-TS → PPM frames → the viewer's poll_frame."""
+        priority.boost("video")
         ffmpeg = video_udp.ffmpeg_path()
         if not ffmpeg:
             return
@@ -493,6 +495,7 @@ class ScreenShareClient:
         a dead host leaves this loop streaming into the void forever, and the
         screen channel never reconnects.
         """
+        priority.boost("video")
         if self._sct is None:
             try:
                 import mss

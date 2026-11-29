@@ -59,6 +59,9 @@ pub enum PortalEvent {
 pub struct PortalHandle {
     conn: Connection,
     session: OwnedObjectPath,
+    /// Held open for the session's life — closing the EIS channel makes
+    /// GNOME disable capture.
+    _eis: Option<zbus::zvariant::OwnedFd>,
 }
 
 impl PortalHandle {
@@ -182,14 +185,18 @@ pub fn spawn(specs: Vec<Barrier>, events: Sender<PortalEvent>) -> Result<PortalH
     let session = setup_rx
         .recv_timeout(Duration::from_secs(15))
         .map_err(|_| "portal session setup timed out".to_string())??;
-    Ok(PortalHandle { conn, session })
+    Ok(PortalHandle {
+        conn,
+        session: session.0,
+        _eis: session.1,
+    })
 }
 
 fn run(
     conn: Connection,
     specs: Vec<Barrier>,
     events: Sender<PortalEvent>,
-    setup_tx: Sender<Result<OwnedObjectPath, String>>,
+    setup_tx: Sender<Result<(OwnedObjectPath, Option<zbus::zvariant::OwnedFd>), String>>,
 ) {
     if let Err(e) = session_loop(&conn, specs, &events, setup_tx) {
         let _ = events.send(PortalEvent::Error(e));
@@ -197,16 +204,50 @@ fn run(
     let _ = events.send(PortalEvent::Closed);
 }
 
+/// Which in-flight portal Request a `Response` signal answers — matched by
+/// the signal's object path (v1 and v2 calls both return request handles).
+#[derive(Debug, PartialEq)]
+enum Pending {
+    CreateSession,
+    Start,
+    GetZones,
+    SetBarriers,
+}
+
+/// Call a Request-style method; the returned path is where its `Response`
+/// signal lands.
+fn request<B>(ic: &Proxy, method: &str, args: &B) -> Result<OwnedObjectPath, String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    let r: OwnedObjectPath = ic
+        .call(method, args)
+        .map_err(|e| format!("{method}: {e}"))?;
+    Ok(r)
+}
+
+/// Post-start setup shared by v1 and v2: open the EIS channel (its fd must
+/// outlive the session or GNOME disables it) and kick off GetZones.
+fn connect_eis_and_zones(
+    ic: &Proxy,
+    session: &OwnedObjectPath,
+) -> Result<(OwnedObjectPath, Option<zbus::zvariant::OwnedFd>), String> {
+    let eis = ic
+        .call::<_, _, zbus::zvariant::OwnedFd>("ConnectToEIS", &(session, empty_opts()))
+        .ok();
+    let path = request(ic, "GetZones", &(session, empty_opts()))?;
+    Ok((path, eis))
+}
+
 fn session_loop(
     conn: &Connection,
     specs: Vec<Barrier>,
     events: &Sender<PortalEvent>,
-    setup_tx: Sender<Result<OwnedObjectPath, String>>,
+    setup_tx: Sender<Result<(OwnedObjectPath, Option<zbus::zvariant::OwnedFd>), String>>,
 ) -> Result<(), String> {
     let ic = Proxy::new(conn, BUS, PATH, IFACE).map_err(|e| e.to_string())?;
     let dbus = Proxy::new(conn, DBUS, "/org/freedesktop/DBus", DBUS).map_err(|e| e.to_string())?;
 
-    // Subscribe like the Python bridge's three signal_subscribe calls.
     for rule in [
         "type='signal',interface='org.freedesktop.portal.Request',member='Response'",
         "type='signal',interface='org.freedesktop.portal.InputCapture'",
@@ -216,49 +257,73 @@ fn session_loop(
     }
     let mut iter = MessageIterator::from(conn);
 
-    // --- session negotiation -------------------------------------------
+    // --- session negotiation: v2 direct reply, else v1 Request -----------
     let mut opts: Opts = HashMap::new();
     opts.insert("session_handle_token", Value::from("pkvmcapture"));
     opts.insert("handle_token", Value::from("pkvmhand"));
-    opts.insert("capabilities", Value::from(15u32)); // keyboard+pointer+touch
-    let res: HashMap<String, OwnedValue> = ic
-        .call("CreateSession2", &opts)
-        .map_err(|e| e.to_string())?;
-    let session: OwnedObjectPath = res
-        .get("session_handle")
-        .and_then(|v| v.clone().try_into().ok())
-        .ok_or("no session_handle in reply")?;
-    let _ = setup_tx.send(Ok(session.clone()));
+    // Capability bits are EIS device types (1=keyboard, 2=pointer, 4=touch) —
+    // asking for anything outside SupportedCapabilities gets the session
+    // rejected; omitting the key leaves the compositor's default.
+    let caps: u32 = ic
+        .call::<_, _, zbus::zvariant::OwnedValue>(
+            "org.freedesktop.DBus.Properties.Get",
+            &(IFACE, "SupportedCapabilities"),
+        )
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .unwrap_or(0);
+    // Frontend's SupportedCapabilities can read 0 while the backend
+    // (mutter) supports 15 — request kb+pointer unconditionally.
+    let _ = caps;
+    opts.insert("capabilities", Value::from(3u32));
 
-    let mut start_opts = HashMap::new();
-    start_opts.insert("persist_mode", Value::from(2u32));
-    let _: () = ic
-        .call("Start", &(&session, "", start_opts))
-        .map_err(|e| e.to_string())?;
+    let mut session: Option<OwnedObjectPath> = None;
+    let mut eis: Option<zbus::zvariant::OwnedFd> = None;
+    // In-flight request path + what it means.
+    let mut pending: Option<(OwnedObjectPath, Pending)> = None;
 
-    // --- state machine driven by signals, exactly like req_signal() -----
-    let mut started = false;
+    match ic.call::<_, _, HashMap<String, OwnedValue>>("CreateSession2", &opts) {
+        Ok(res) => {
+            session = Some(
+                res.get("session_handle")
+                    .and_then(|v| v.clone().try_into().ok())
+                    .ok_or("no session_handle in reply")?,
+            );
+        }
+        Err(e) if e.to_string().contains("UnknownMethod") => {
+            // xdg-desktop-portal <1.19-exposed API: every call answers via a
+            // Request object's Response signal.
+            let path = request(&ic, "CreateSession", &("", &opts))?;
+            pending = Some((path, Pending::CreateSession));
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    if let Some(s) = &session {
+        let mut start_opts = HashMap::new();
+        start_opts.insert("persist_mode", Value::from(2u32));
+        let path = request(&ic, "Start", &(s, "", start_opts))?;
+        pending = Some((path, Pending::Start));
+    }
+
     let mut zones_ready = false;
 
-    let set_barriers = |zone_set: u32| -> Result<(), String> {
-        let specs: Vec<Opts> = specs
-            .iter()
-            .map(|b| {
-                let mut d = HashMap::new();
-                d.insert("barrier_id", Value::from(b.id));
-                d.insert("position", Value::from(b.rect));
-                d
-            })
-            .collect();
-        let _: () = ic
-            .call(
+    let set_barriers =
+        |zone_set: u32, session: &OwnedObjectPath| -> Result<OwnedObjectPath, String> {
+            let specs: Vec<Opts> = specs
+                .iter()
+                .map(|b| {
+                    let mut d = HashMap::new();
+                    d.insert("barrier_id", Value::from(b.id));
+                    d.insert("position", Value::from(b.rect));
+                    d
+                })
+                .collect();
+            request(
+                &ic,
                 "SetPointerBarriers",
-                &(&session, empty_opts(), specs, zone_set),
+                &(session, empty_opts(), specs, zone_set),
             )
-            .map_err(|e| e.to_string())?;
-        ic.call("Enable", &(&session, empty_opts()))
-            .map_err(|e| e.to_string())
-    };
+        };
 
     for msg in &mut iter {
         let Ok(msg) = msg else { continue };
@@ -279,31 +344,60 @@ fn session_loop(
             else {
                 continue;
             };
-            if response != 0 {
-                let e = format!("portal request failed ({response})");
-                if !started {
-                    return Err(e);
-                }
-                let _ = events.send(PortalEvent::Error(e));
+            let path = header
+                .path()
+                .map(|p| p.as_str().to_string())
+                .unwrap_or_default();
+            let Some((pending_path, kind)) = pending.take() else {
+                continue;
+            };
+            if pending_path.as_str() != path {
+                // Not our request — put it back and keep listening.
+                pending = Some((pending_path, kind));
                 continue;
             }
-            if u32_opt(&results, "capabilities").is_some() && !started {
-                started = true;
-                let _fd: zbus::zvariant::OwnedFd = ic
-                    .call("ConnectToEIS", &(&session, empty_opts()))
-                    .map_err(|e| e.to_string())?;
-                let _: () = ic
-                    .call("GetZones", &(&session, empty_opts()))
-                    .map_err(|e| e.to_string())?;
-            } else if let Some(zs) = u32_opt(&results, "zone_set") {
-                if nonempty_array(&results, "failed_barriers") {
-                    let _ = events.send(PortalEvent::Error("barriers rejected".into()));
-                    continue;
+            if response != 0 {
+                return Err(format!("portal {kind:?} request denied ({response})"));
+            }
+            match kind {
+                Pending::CreateSession => {
+                    let s: OwnedObjectPath = results
+                        .get("session_handle")
+                        .and_then(|v| v.clone().try_into().ok())
+                        .ok_or("no session_handle in CreateSession reply")?;
+                    // v1 sessions are started at creation — Start is v2-only.
+                    let (path, fd) = connect_eis_and_zones(&ic, &s)?;
+                    session = Some(s);
+                    eis = fd;
+                    pending = Some((path, Pending::GetZones));
                 }
-                set_barriers(zs)?; // also re-arms after layout changes
-                if !zones_ready {
-                    zones_ready = true;
-                    let _ = events.send(PortalEvent::Ready);
+                Pending::Start => {
+                    // Consent granted — hold the EIS channel open for the
+                    // session's life, then fetch zone geometry.
+                    let s = session.clone().ok_or("no session")?;
+                    let (path, fd) = connect_eis_and_zones(&ic, &s)?;
+                    eis = fd;
+                    pending = Some((path, Pending::GetZones));
+                }
+                Pending::GetZones => {
+                    let zs = u32_opt(&results, "zone_set").unwrap_or(0);
+                    let path = set_barriers(zs, session.as_ref().ok_or("no session")?)?;
+                    pending = Some((path, Pending::SetBarriers));
+                }
+                Pending::SetBarriers => {
+                    if nonempty_array(&results, "failed_barriers") {
+                        let _ = events.send(PortalEvent::Error("barriers rejected".into()));
+                        continue;
+                    }
+                    let s = session.clone().ok_or("no session")?;
+                    let _: () = ic
+                        .call("Enable", &(&s, empty_opts()))
+                        .map_err(|e| e.to_string())?;
+                    if !zones_ready {
+                        zones_ready = true;
+                        let _ = setup_tx.send(Ok((s, eis.take())));
+                        let _ = events.send(PortalEvent::Ready);
+                    }
                 }
             }
         } else if iface == IFACE {
@@ -330,10 +424,22 @@ fn session_loop(
                         activation_id: u32_opt(&opts, "activation_id").unwrap_or(0),
                     });
                 }
+                "ZonesChanged" => {
+                    // Monitor layout moved — re-fetch zones, re-arm barriers.
+                    if pending.is_none()
+                        && zones_ready
+                        && let Some(s) = &session
+                        && let Ok(path) = request(&ic, "GetZones", &(s, empty_opts()))
+                    {
+                        pending = Some((path, Pending::GetZones));
+                    }
+                }
                 "Disabled" => {
                     // Compositor turned capture off (e.g. shell restart) —
                     // the bridge re-Enabled in place; keep the session alive.
-                    let _: zbus::Result<()> = ic.call("Enable", &(&session, empty_opts()));
+                    if let Some(s) = &session {
+                        let _: zbus::Result<()> = ic.call("Enable", &(s, empty_opts()));
+                    }
                 }
                 _ => {}
             }

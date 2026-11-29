@@ -66,6 +66,8 @@ pub enum CaptureEvent {
     Deactivate,
     /// Panic gesture fired — the session should tear down, not just release.
     Emergency(&'static str),
+    /// Non-fatal progress note for the UI's status line.
+    Status(String),
     /// Fatal or advisory error from the backend.
     Error(String),
 }

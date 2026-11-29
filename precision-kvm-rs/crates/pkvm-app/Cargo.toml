@@ -26,3 +26,11 @@ pkvm-capture = { workspace = true }
 gtk = { version = "0.10", package = "gtk4", features = ["v4_10"] }
 adw = { version = "0.8", package = "libadwaita", features = ["v1_4"] }
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
+
+# Native menu-bar app (NSApplication + NSStatusItem) on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "0.25", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSTimer", "block2"] }
+block2 = "0.6"

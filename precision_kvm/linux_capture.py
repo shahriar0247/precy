@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Callable
 
-from . import geometry
+from . import geometry, priority
 from .linux_input import (ABS_X, ABS_Y, BTN_LEFT, BTN_RIGHT, BTN_MIDDLE,
                           BTN_SIDE, BTN_EXTRA, BTN_TOUCH, EV_ABS, EV_KEY,
                           EV_REL, REL_HWHEEL, REL_HWHEEL_HI_RES, REL_WHEEL,
@@ -231,6 +231,7 @@ class LinuxCapture:
         return geometry.return_point(mons, peer, self._entry_x, self._entry_y)
 
     def _run(self):
+        priority.boost("input")  # produces every remote-input event
         try:
             self._monitors = linux_monitors()
             bounds = geometry.union_bounds(self._monitors)
