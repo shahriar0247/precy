@@ -78,6 +78,13 @@ pub trait Emulate: Send {
     /// Release every held key/button — called on disconnect so the client is
     /// never left with stuck modifiers.
     fn release_all(&mut self);
+    /// Would `emit` actually land? macOS `CGEventPost` fails *silently* when
+    /// Accessibility is missing/revoked — the session layer polls this and
+    /// reports it upstream (`Frame::ClientStatus`) so the host never feeds
+    /// a black hole. Default true: uinput either opened or `new` failed.
+    fn can_inject(&self) -> bool {
+        true
+    }
 }
 
 /// Backends available on this build target, best-first.

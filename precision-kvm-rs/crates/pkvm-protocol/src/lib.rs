@@ -128,6 +128,15 @@ pub enum Frame {
     Pong {
         t: u64,
     },
+    /// Client→host: can this machine actually inject input right now?
+    /// `false` means injected events are silently dropped (e.g. macOS
+    /// Accessibility revoked) — the host must never activate such a peer,
+    /// and must release immediately if it's currently sharing to it:
+    /// otherwise the input goes into a black hole with the host's real
+    /// devices grabbed — dead controls on both machines.
+    ClientStatus {
+        can_inject: bool,
+    },
 }
 
 /// Compact binary framing. Length-prefix handled by the transport layer.

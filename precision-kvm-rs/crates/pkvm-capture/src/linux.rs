@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -64,6 +66,78 @@ pub struct CtlTx {
     wake: std::sync::Arc<UnixStream>,
 }
 
+/// Shared with the stall-guard thread. The poll loop bumps `ticks` every
+/// iteration; if it stops moving *while input is grabbed*, the guard
+/// force-closes every /dev/input fd in the process — the kernel revokes
+/// EVIOCGRAB on fd close, so controls come back no matter what the loop
+/// thread is stuck on (a wedged D-Bus, a deadlock, anything). This is the
+/// unconditional escape underneath the Esc gesture: Esc works as long as
+/// the loop polls, this works even when it doesn't.
+struct StallState {
+    ticks: AtomicU64,
+    grabbed: AtomicBool,
+    done: AtomicBool,
+}
+
+/// 2.5s of no poll iterations — 12 missed 200ms polls — while grabbed.
+const STALL_LIMIT: Duration = Duration::from_millis(2500);
+
+fn spawn_stall_guard(stall: Arc<StallState>, ctl: CtlTx) {
+    thread::Builder::new()
+        .name("pkvm-stallguard".into())
+        .spawn(move || {
+            let mut last = 0u64;
+            let mut unchanged_since = Instant::now();
+            loop {
+                thread::sleep(Duration::from_millis(500));
+                if stall.done.load(Ordering::Acquire) {
+                    return;
+                }
+                let ticks = stall.ticks.load(Ordering::Acquire);
+                if ticks != last {
+                    last = ticks;
+                    unchanged_since = Instant::now();
+                    continue;
+                }
+                if unchanged_since.elapsed() < STALL_LIMIT
+                    || !stall.grabbed.load(Ordering::Acquire)
+                {
+                    continue;
+                }
+                tracing::error!(
+                    "capture loop stalled with input grabbed — force-closing input devices"
+                );
+                // Scan /proc/self/fd and close only fds that still point at
+                // /dev/input/event* — symlink targets make fd reuse harmless:
+                // a recycled fd number points somewhere else and is skipped.
+                if let Ok(dir) = std::fs::read_dir("/proc/self/fd") {
+                    for entry in dir.flatten() {
+                        let Some(fd) = entry
+                            .file_name()
+                            .to_str()
+                            .and_then(|s| s.parse::<i32>().ok())
+                        else {
+                            continue;
+                        };
+                        let is_input = std::fs::read_link(entry.path())
+                            .map(|t| {
+                                t.to_string_lossy().starts_with("/dev/input/event")
+                            })
+                            .unwrap_or(false);
+                        if is_input {
+                            unsafe { nix::libc::close(fd) };
+                        }
+                    }
+                }
+                // If the loop ever unwedges it finds dead fds; tell it to
+                // exit instead of spinning on POLLNVAL.
+                ctl.send(Ctl::Stop);
+                return;
+            }
+        })
+        .expect("spawn stall guard");
+}
+
 impl CtlTx {
     fn send(&self, ctl: Ctl) {
         if self.tx.send(ctl).is_ok() {
@@ -104,10 +178,16 @@ impl LinuxCapture {
             wake: std::sync::Arc::new(wake_w),
         };
         self.ctl = Some(ctl.clone());
+        let stall = Arc::new(StallState {
+            ticks: AtomicU64::new(0),
+            grabbed: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+        });
+        spawn_stall_guard(stall.clone(), ctl.clone());
         self.thread = Some(
             thread::Builder::new()
                 .name("pkvm-evdev".into())
-                .spawn(move || Loop::new(cfg, sink, rx, wake_r, ctl).run())
+                .spawn(move || Loop::new(cfg, sink, rx, wake_r, ctl, stall).run())
                 .expect("spawn capture thread"),
         );
     }
@@ -209,6 +289,7 @@ struct Loop {
     portal_rearms: u32,
     portal_rearm_at: Option<Instant>,
     ctl_replay: CtlTx, // lets the portal thread report back into the loop
+    stall: Arc<StallState>,
 }
 
 impl Loop {
@@ -218,6 +299,7 @@ impl Loop {
         rx: Receiver<Ctl>,
         wake: UnixStream,
         ctl_replay: CtlTx,
+        stall: Arc<StallState>,
     ) -> Self {
         Self {
             cfg,
@@ -259,6 +341,7 @@ impl Loop {
             portal_rearms: 0,
             portal_rearm_at: None,
             ctl_replay,
+            stall,
         }
     }
 
@@ -416,11 +499,20 @@ impl Loop {
                     self.portal_rearm_at = None;
                 }
             }
+            // Stall-guard heartbeat: last thing in the iteration so any
+            // blocking call above (a wedged read, a locked mutex) freezes
+            // the count and trips the guard when input is grabbed.
+            self.stall
+                .grabbed
+                .store(self.any_grabbed(), Ordering::Release);
+            self.stall.ticks.fetch_add(1, Ordering::Release);
         }
 
         for d in &mut self.devices {
             d.ungrab();
         }
+        self.stall.grabbed.store(false, Ordering::Release);
+        self.stall.done.store(true, Ordering::Release);
     }
 
     fn apply(&mut self, ctl: Ctl) {
@@ -735,6 +827,10 @@ impl Loop {
         for &i in self.keyboards.iter().chain(&self.pointers) {
             self.devices[i].grab();
         }
+        // Mid-iteration grab visibility for the stall guard — don't wait
+        // for the end-of-iteration update; a wedge right after this point
+        // still means input is held.
+        self.stall.grabbed.store(true, Ordering::Release);
         self.emit(CaptureEvent::Activate {
             peer: hit.0,
             side: hit.1,

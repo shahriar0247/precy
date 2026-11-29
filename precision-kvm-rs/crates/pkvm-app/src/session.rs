@@ -156,6 +156,10 @@ struct PeerLink {
     addr: SocketAddr,
     name: Mutex<String>,
     aliases: Mutex<HashSet<String>>,
+    /// `None` = unknown (pre-ClientStatus client, or report not yet arrived)
+    /// — treat as capable so older clients behave exactly as before.
+    /// `Some(false)` = injection is silently dropped: never activate.
+    can_inject: Mutex<Option<bool>>,
     buffer: EventBuffer,
 }
 
@@ -273,6 +277,19 @@ impl Shared {
                     self.capture.lock().unwrap().release(None, None);
                     return;
                 };
+                // Never feed a black hole: the client reported it can't
+                // inject (macOS Accessibility missing/revoked). Activating
+                // would grab the host's devices while every event vanishes
+                // on the far side — dead controls on both machines.
+                if matches!(*link.can_inject.lock().unwrap(), Some(false)) {
+                    let name = link.name.lock().unwrap().clone();
+                    self.status(format!(
+                        "'{}' can't receive input — grant input permission there first",
+                        if name.is_empty() { "client" } else { &name }
+                    ));
+                    self.capture.lock().unwrap().release(None, None);
+                    return;
+                }
                 *self.active.lock().unwrap() = Some(link.id);
                 if link
                     .buffer
@@ -402,6 +419,27 @@ impl Shared {
                     *link_name = name;
                 }
             }
+            Frame::ClientStatus { can_inject } => {
+                *link.can_inject.lock().unwrap() = Some(can_inject);
+                if can_inject {
+                    return;
+                }
+                let name = link.name.lock().unwrap().clone();
+                self.status(format!(
+                    "'{}' can't inject input (no OS input permission) — sharing to it is disabled",
+                    if name.is_empty() { "client" } else { &name }
+                ));
+                // If input is currently flowing there it's going into a black
+                // hole — end it now, same path as a return-edge crossing.
+                let mut active = self.active.lock().unwrap();
+                if *active == Some(link.id) {
+                    *active = None;
+                    drop(active);
+                    self.capture.lock().unwrap().release(None, None);
+                    let _ = link.buffer.put_control(Frame::Deactivate);
+                    let _ = self.tx.send(SessionMsg::Active(None));
+                }
+            }
             _ => {}
         }
     }
@@ -422,6 +460,7 @@ impl Shared {
                 }
                 s
             }),
+            can_inject: Mutex::new(None),
             buffer: EventBuffer::new(self.cfg.buffer_hz, MAX_BUFFERED, MAX_EVENT_AGE),
         });
         self.links.lock().unwrap().push(plink.clone());
@@ -616,8 +655,16 @@ pub struct ClientConfig {
 }
 
 /// One connect→serve→disconnect pass. `stop` checked at 50ms granularity.
+/// `release` is the client-side escape hatch — the local input devices are
+/// never grabbed on a client, so a tray/menu action can always set this;
+/// the loop turns it into a `Return` frame and the host hands control back.
 /// Returns Err for retryable failures; Ok(()) means clean stop requested.
-async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Result<()> {
+async fn run_client(
+    cfg: &ClientConfig,
+    tx: &StatusTx,
+    stop: &AtomicBool,
+    release: &AtomicBool,
+) -> Result<()> {
     let (ret_tx, ret_rx) = std::sync::mpsc::channel::<ReturnInfo>();
     let mut emu = pkvm_emulate::open(cfg.side, ret_tx)
         .map_err(|e| anyhow::anyhow!("input emulation: {e}"))?;
@@ -645,6 +692,17 @@ async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Res
     let _ = buffer.put_control(Frame::Hello {
         name: cfg.name.clone(),
     });
+    // Capability report rides the same ordered queue as Hello — the host
+    // learns "can this client inject" before any edge crossing could reach
+    // it, so it never feeds a client whose input events vanish silently.
+    let mut can_inject = emu.can_inject();
+    let _ = buffer.put_control(Frame::ClientStatus { can_inject });
+    if !can_inject {
+        status(
+            tx,
+            "This machine can't inject input — grant input permission (Accessibility)".to_string(),
+        );
+    }
     {
         let wlink = link.clone();
         let wbuf = buffer.clone();
@@ -696,6 +754,13 @@ async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Res
             link.close().await;
             break;
         }
+        if release.swap(false, Ordering::Relaxed) {
+            let _ = buffer.put_control(Frame::Return {
+                normalized_x: Some(0.5),
+                normalized_y: Some(0.5),
+            });
+            status(tx, "Control returned to the host".to_string());
+        }
         let frame = tokio::select! {
             f = link.recv_frame() => f,
             _ = tokio::time::sleep(Duration::from_millis(50)) => {
@@ -707,6 +772,21 @@ async fn run_client(cfg: &ClientConfig, tx: &StatusTx, stop: &AtomicBool) -> Res
                         rtt_ms: link.rtt().map(|d| d.as_secs_f64() * 1000.0),
                         active: false,
                     }]));
+                    // Injection capability is a runtime property on macOS —
+                    // revoking Accessibility flips it mid-session. Report the
+                    // transition upstream so the host stops feeding a black
+                    // hole and hands control back.
+                    let now = emu.can_inject();
+                    if now != can_inject {
+                        can_inject = now;
+                        let _ = buffer.put_control(Frame::ClientStatus { can_inject });
+                        if !now {
+                            status(
+                                tx,
+                                "Input permission lost — input returns to the host".to_string(),
+                            );
+                        }
+                    }
                 }
                 continue;
             }
@@ -747,11 +827,12 @@ pub async fn run_client_forever(
     cfg: ClientConfig,
     tx: StatusTx,
     stop: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut backoff = 1.0f64;
     while !stop.load(Ordering::Relaxed) {
         let started = std::time::Instant::now();
-        match run_client(&cfg, &tx, &stop).await {
+        match run_client(&cfg, &tx, &stop, &release).await {
             Ok(()) => break,
             Err(e) => {
                 warn!(%e, "client run ended");

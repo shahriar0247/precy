@@ -543,6 +543,12 @@ impl Emulate for MacEmulate {
         self.scroll_y = 0.0;
         self.press = 0.0;
     }
+
+    /// `CGEventPost` never reports failure — when Accessibility is revoked
+    /// events vanish silently. This is the only honest signal: TCC itself.
+    fn can_inject(&self) -> bool {
+        ax_trusted()
+    }
 }
 
 impl Drop for MacEmulate {

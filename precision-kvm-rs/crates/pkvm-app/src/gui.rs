@@ -28,7 +28,10 @@ use crate::tray::{Tray, TrayAction};
 enum SessionStop {
     #[cfg(target_os = "linux")]
     Host(session::HostSession),
-    Client(Arc<AtomicBool>),
+    Client {
+        stop: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    },
 }
 
 impl SessionStop {
@@ -36,7 +39,7 @@ impl SessionStop {
         match self {
             #[cfg(target_os = "linux")]
             Self::Host(s) => s.request_stop(),
-            Self::Client(flag) => flag.store(true, Ordering::Relaxed),
+            Self::Client { stop, .. } => stop.store(true, Ordering::Relaxed),
         }
     }
 }
@@ -62,6 +65,7 @@ struct Gui {
     pages: Pages,
     start_btn: gtk::Button,
     stop_btn: gtk::Button,
+    return_btn: gtk::Button,
     apply_btn: gtk::Button,
     ui_tx: mpsc::Sender<SessionMsg>,
 }
@@ -86,9 +90,15 @@ fn build_app(app: &adw::Application) {
     start_btn.add_css_class("suggested-action");
     let stop_btn = gtk::Button::with_label("Stop");
     stop_btn.set_sensitive(false);
+    let return_btn = gtk::Button::with_label("Return control");
+    return_btn.set_tooltip_text(Some(
+        "Hand input back to the host — clickable because a client's own devices are never grabbed",
+    ));
+    return_btn.set_sensitive(false);
     let apply_btn = gtk::Button::with_label("Apply & reconnect");
     header.pack_start(&start_btn);
     header.pack_start(&stop_btn);
+    header.pack_start(&return_btn);
     header.pack_end(&apply_btn);
 
     let toolbar = adw::ToolbarView::new();
@@ -173,6 +183,7 @@ fn build_app(app: &adw::Application) {
         pages,
         start_btn,
         stop_btn,
+        return_btn,
         apply_btn,
         ui_tx,
     });
@@ -215,6 +226,19 @@ fn build_app(app: &adw::Application) {
         let gui2 = gui.clone();
         apply.connect_clicked(move |_| {
             apply_and_start(&gui2, true);
+        });
+        let ret = gui.return_btn.clone();
+        let gui2 = gui.clone();
+        ret.connect_clicked(move |_| {
+            let guard = gui2.session_stop.lock().unwrap();
+            match guard.as_ref() {
+                Some(SessionStop::Client { release, .. }) => {
+                    release.store(true, Ordering::Relaxed);
+                }
+                _ => gui2
+                    .toast
+                    .add_toast(adw::Toast::new("Return control is for client sessions")),
+            }
         });
     }
 
@@ -345,9 +369,14 @@ fn start_session(gui: Rc<Gui>) {
                         &cfg, None, None, None, None, None, None,
                     ) {
                         Ok(cc) => {
-                            let flag = Arc::new(AtomicBool::new(false));
-                            *stop_slot.lock().unwrap() = Some(SessionStop::Client(flag.clone()));
-                            let _ = session::run_client_forever(cc, sess_tx, flag).await;
+                            let stop = Arc::new(AtomicBool::new(false));
+                            let release = Arc::new(AtomicBool::new(false));
+                            *stop_slot.lock().unwrap() = Some(SessionStop::Client {
+                                stop: stop.clone(),
+                                release: release.clone(),
+                            });
+                            let _ =
+                                session::run_client_forever(cc, sess_tx, stop, release).await;
                         }
                         Err(e) => {
                             let _ = sess_tx
@@ -565,6 +594,11 @@ fn start_poll(
         let running = gui.session_running.load(Ordering::Acquire);
         gui.start_btn.set_sensitive(!running);
         gui.stop_btn.set_sensitive(running);
+        let is_client = matches!(
+            gui.session_stop.lock().unwrap().as_ref(),
+            Some(SessionStop::Client { .. })
+        );
+        gui.return_btn.set_sensitive(running && is_client);
         if !running && gui.pending_start.replace(false) {
             start_session(gui.clone());
         }

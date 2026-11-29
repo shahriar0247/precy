@@ -308,6 +308,8 @@ mod daemon {
             )?,
             tx,
             stop,
+            // CLI client: no menu to hang a release trigger on — Ctrl-C stops.
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
         .await
     }
