@@ -142,3 +142,94 @@ pub fn client_addr(section: &ClientSection) -> Result<SocketAddr> {
         .next()
         .with_context(|| format!("could not resolve {target}"))
 }
+
+/// 64-hex pairing token (same entropy class as Python `secrets.token_hex(32)`).
+pub fn generate_token() -> String {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).expect("system RNG");
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Fold config + overrides into the session-layer `HostConfig`. `token`
+/// falls back to a generated ephemeral one — pair against it, then persist.
+#[cfg(target_os = "linux")]
+pub fn host_session_config(
+    cfg: &Config,
+    side_override: Option<String>,
+    token_override: Option<String>,
+    port_override: Option<u16>,
+) -> crate::session::HostConfig {
+    use pkvm_protocol::PeerSettings;
+
+    let h = &cfg.host;
+    let token = token_override
+        .or_else(|| h.token.clone())
+        .unwrap_or_else(generate_token);
+    crate::session::HostConfig {
+        listen: SocketAddr::from(([0, 0, 0, 0], port_override.unwrap_or(h.port))),
+        token,
+        identity_dir: config_dir(),
+        edge: pkvm_capture::EdgeConfig {
+            peers: h
+                .peers
+                .iter()
+                .map(|(n, r)| (n.clone(), (r[0], r[1], r[2] as u32, r[3] as u32)))
+                .collect(),
+            side: side_override.unwrap_or_else(|| h.side.clone()),
+            peer_align: h.peer_align,
+            peer_span: h.peer_span,
+            emergency_escape_seconds: h.emergency_escape_seconds,
+            touchpad_gain: h.touchpad_gain,
+        },
+        peer_settings: PeerSettings {
+            gain: Some(h.gain),
+            scroll_gain: Some(h.scroll_gain),
+            swap_ctrl_cmd: Some(h.swap_ctrl_cmd),
+            keymap_preset: h.keymap_preset.clone(),
+            ..Default::default()
+        },
+        buffer_hz: h.mouse_hz,
+    }
+}
+
+/// Fold config + overrides into the session-layer `ClientConfig`.
+pub fn client_session_config(
+    cfg: &Config,
+    host_override: Option<String>,
+    port_override: Option<u16>,
+    token_override: Option<String>,
+    fingerprint_override: Option<String>,
+    name_override: Option<String>,
+    side_override: Option<String>,
+) -> Result<crate::session::ClientConfig> {
+    use pkvm_emulate::Side;
+    use std::str::FromStr as _;
+
+    let c = &cfg.client;
+    let section = ClientSection {
+        host: host_override.or_else(|| c.host.clone()),
+        port: port_override.unwrap_or(c.port),
+        ..c.clone()
+    };
+    Ok(crate::session::ClientConfig {
+        addr: client_addr(&section)?,
+        token: token_override
+            .or_else(|| c.token.clone())
+            .context("client needs a pairing token")?,
+        fingerprint: fingerprint_override
+            .or_else(|| c.fingerprint.clone())
+            .context("client needs the host fingerprint")?,
+        name: name_override.or_else(|| c.name.clone()).unwrap_or_else(|| {
+            let h = gethostname::gethostname();
+            let h = h.to_string_lossy();
+            if h.is_empty() {
+                "pkvm-client".into()
+            } else {
+                h.into_owned()
+            }
+        }),
+        identity_dir: config_dir(),
+        side: Side::from_str(side_override.as_deref().unwrap_or(&c.side))
+            .map_err(|e| anyhow::anyhow!(e))?,
+    })
+}

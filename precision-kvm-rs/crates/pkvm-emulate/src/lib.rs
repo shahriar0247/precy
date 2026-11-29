@@ -14,9 +14,13 @@ use pkvm_protocol::{Event, PeerSettings};
 
 #[cfg(target_os = "linux")]
 pub use pkvm_protocol::geometry;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 mod uinput;
 
+#[cfg(target_os = "macos")]
+pub use macos::MacEmulate;
 #[cfg(target_os = "linux")]
 pub use uinput::UinputEmulate;
 
@@ -100,6 +104,10 @@ pub fn open(side: Side, return_tx: Sender<ReturnInfo>) -> Result<Box<dyn Emulate
     #[cfg(target_os = "linux")]
     {
         return Ok(Box::new(uinput::UinputEmulate::new(side, return_tx)?));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Ok(Box::new(macos::MacEmulate::new(side, return_tx)?));
     }
     #[allow(unreachable_code)]
     Err(EmulateError::Unavailable(format!(

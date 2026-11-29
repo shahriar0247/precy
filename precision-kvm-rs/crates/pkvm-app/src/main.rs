@@ -9,7 +9,13 @@ use clap::{Args, Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 mod config;
+#[cfg(target_os = "linux")]
+mod gui;
+#[cfg(target_os = "linux")]
+mod icon;
 mod session;
+#[cfg(target_os = "linux")]
+mod tray;
 
 #[derive(Parser)]
 #[command(name = "pkvm", version, about = "PrecisionKVM — software KVM")]
@@ -65,7 +71,12 @@ fn main() -> Result<()> {
         .init();
 
     match Cli::parse().command.unwrap_or(Commands::Gui) {
+        #[cfg(target_os = "linux")]
         Commands::Gui => gui::run(),
+        #[cfg(not(target_os = "linux"))]
+        Commands::Gui => {
+            anyhow::bail!("the GTK GUI is Linux-only until M6 — use `pkvm daemon` here")
+        }
         Commands::Daemon(args) => daemon::run(args),
         Commands::Cli => {
             tracing::error!("cli not implemented yet — see REWRITE_PROMPT.md M4");
@@ -203,125 +214,18 @@ mod test_emulation {
     }
 }
 
-mod gui {
-    use adw::prelude::*;
-    use anyhow::Result;
-    use gtk::glib;
-
-    const APP_ID: &str = "io.github.shahriar0247.PrecisionKVM";
-
-    pub fn run() -> Result<()> {
-        let app = adw::Application::builder().application_id(APP_ID).build();
-        app.connect_activate(|app| build_window(app).present());
-        app.run();
-        Ok(())
-    }
-
-    fn build_window(app: &adw::Application) -> adw::ApplicationWindow {
-        let nav = adw::NavigationView::new();
-        nav.push(&page("PrecisionKVM", role_picker(&nav)));
-
-        adw::ApplicationWindow::builder()
-            .application(app)
-            .default_width(480)
-            .default_height(640)
-            .content(&nav)
-            .build()
-    }
-
-    /// NavigationPage = ToolbarView(headerbar) + content, so the NavigationView
-    /// gets a free back button when we push pages.
-    fn page(title: &str, content: impl IsA<gtk::Widget>) -> adw::NavigationPage {
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        toolbar.set_content(Some(&content));
-        adw::NavigationPage::new(&toolbar, title)
-    }
-
-    fn role_picker(nav: &adw::NavigationView) -> gtk::Widget {
-        let status = adw::StatusPage::builder()
-            .icon_name("input-mouse-symbolic")
-            .title("PrecisionKVM")
-            .description("Share this mouse and keyboard with another machine — or let another machine control this one.")
-            .build();
-
-        let host_btn = gtk::Button::builder()
-            .label("Host — share my input")
-            .css_classes(["suggested-action", "pill"])
-            .build();
-        let client_btn = gtk::Button::builder()
-            .label("Client — be controlled")
-            .css_classes(["pill"])
-            .build();
-
-        host_btn.connect_clicked(glib::clone!(
-            #[weak]
-            nav,
-            move |_| nav.push(&host_page())
-        ));
-        client_btn.connect_clicked(glib::clone!(
-            #[weak]
-            nav,
-            move |_| nav.push(&client_page())
-        ));
-
-        let buttons = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        buttons.append(&host_btn);
-        buttons.append(&client_btn);
-
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
-        content.set_valign(gtk::Align::Center);
-        content.append(&status);
-        content.append(&buttons);
-
-        let clamp = adw::Clamp::builder()
-            .maximum_size(360)
-            .child(&content)
-            .build();
-        clamp.upcast()
-    }
-
-    /// Client role: deliberately minimal — pair, see status, that's it.
-    fn client_page() -> adw::NavigationPage {
-        let status = adw::StatusPage::builder()
-            .icon_name("network-receive-symbolic")
-            .title("Client")
-            .description("Waiting for a paired host. Once connected, this device is controlled over the network — nothing else to do here.")
-            .build();
-        page("Client", clamp(status))
-    }
-
-    /// Host role: the full UI will live here — topology canvas, client list,
-    /// settings, latency graph. Placeholder shows the intended surface.
-    fn host_page() -> adw::NavigationPage {
-        let status = adw::StatusPage::builder()
-            .icon_name("computer-symbolic")
-            .title("Host")
-            .description("Topology canvas + client list + settings land here — milestone M4/M5 in REWRITE_PROMPT.md.")
-            .build();
-        page("Host", clamp(status))
-    }
-
-    fn clamp(child: impl IsA<gtk::Widget>) -> adw::Clamp {
-        adw::Clamp::builder()
-            .maximum_size(400)
-            .child(&child)
-            .build()
-    }
-}
-
 /// Headless runner: merges config.toml with CLI flags, runs the role's
 /// session until Ctrl-C. Host on Linux only until M6 lands other captures.
 mod daemon {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use anyhow::{Context, Result, bail};
+    use anyhow::{Result, bail};
     use tracing::info;
 
     use crate::DaemonArgs;
     use crate::config;
-    use crate::session::{ClientConfig, SessionMsg};
+    use crate::session::SessionMsg;
 
     /// Session status → log lines (the GUI will turn these into toasts).
     fn print_messages(mut rx: tokio::sync::mpsc::UnboundedReceiver<SessionMsg>) {
@@ -340,67 +244,28 @@ mod daemon {
         });
     }
 
-    fn gen_token() -> String {
-        let mut b = [0u8; 32];
-        getrandom::fill(&mut b).expect("system RNG");
-        b.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
     #[cfg(target_os = "linux")]
     async fn run_host(cfg: &config::Config, args: &DaemonArgs) -> Result<()> {
-        use pkvm_capture::EdgeConfig;
-        use pkvm_protocol::PeerSettings;
-        use std::net::SocketAddr;
-
         use crate::session::HostSession;
 
-        let h = &cfg.host;
         let token = args
             .token
             .clone()
-            .or_else(|| h.token.clone())
-            .unwrap_or_else(|| {
-                let t = gen_token();
+            .or_else(|| cfg.host.token.clone())
+            .or_else(|| {
+                let t = config::generate_token();
                 info!("no pairing token configured — generated ephemeral token: {t}");
                 info!(
-                    "persist it under [host].token in {}",
+                    "persist it under [host].token in {} (or pass --token)",
                     config::config_path().display()
                 );
-                t
+                Some(t)
             });
-        let port = args.port.unwrap_or(h.port);
-        let edge = EdgeConfig {
-            peers: h
-                .peers
-                .iter()
-                .map(|(n, r)| (n.clone(), (r[0], r[1], r[2] as u32, r[3] as u32)))
-                .collect(),
-            side: args.side.clone().unwrap_or_else(|| h.side.clone()),
-            peer_align: h.peer_align,
-            peer_span: h.peer_span,
-            emergency_escape_seconds: h.emergency_escape_seconds,
-            touchpad_gain: h.touchpad_gain,
-        };
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        print_messages(rx);
         let session = HostSession::new(
-            crate::session::HostConfig {
-                listen: SocketAddr::from(([0, 0, 0, 0], port)),
-                token,
-                identity_dir: config::config_dir(),
-                edge,
-                peer_settings: PeerSettings {
-                    gain: Some(h.gain),
-                    scroll_gain: Some(h.scroll_gain),
-                    swap_ctrl_cmd: Some(h.swap_ctrl_cmd),
-                    keymap_preset: h.keymap_preset.clone(),
-                    ..Default::default()
-                },
-                buffer_hz: h.mouse_hz,
-            },
-            {
-                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-                print_messages(rx);
-                tx
-            },
+            config::host_session_config(cfg, args.side.clone(), token, args.port),
+            tx,
         )?;
         tokio::spawn({
             let session = session.clone();
@@ -413,42 +278,8 @@ mod daemon {
     }
 
     async fn run_client(cfg: &config::Config, args: &DaemonArgs) -> Result<()> {
-        use pkvm_emulate::Side;
-        use std::str::FromStr as _;
-
         use crate::session::run_client_forever;
 
-        let c = &cfg.client;
-        let host = args.host.clone().or_else(|| c.host.clone());
-        let section = config::ClientSection {
-            host,
-            port: args.port.unwrap_or(c.port),
-            ..c.clone()
-        };
-        let addr = config::client_addr(&section)?;
-        let token = args
-            .token
-            .clone()
-            .or_else(|| c.token.clone())
-            .context("client needs a pairing token (--token or [client].token)")?;
-        let fingerprint = args
-            .fingerprint
-            .clone()
-            .or_else(|| c.fingerprint.clone())
-            .context("client needs the host fingerprint (--fingerprint or [client].fingerprint)")?;
-        let name = args
-            .name
-            .clone()
-            .or_else(|| c.name.clone())
-            .unwrap_or_else(|| {
-                let h = gethostname::gethostname();
-                let h = h.to_string_lossy();
-                if h.is_empty() {
-                    "pkvm-client".into()
-                } else {
-                    h.into_owned()
-                }
-            });
         let stop = Arc::new(AtomicBool::new(false));
         tokio::spawn({
             let s = stop.clone();
@@ -460,15 +291,15 @@ mod daemon {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         print_messages(rx);
         run_client_forever(
-            ClientConfig {
-                addr,
-                token,
-                fingerprint,
-                name,
-                identity_dir: config::config_dir(),
-                side: Side::from_str(args.side.as_deref().unwrap_or(&c.side))
-                    .map_err(|e| anyhow::anyhow!(e))?,
-            },
+            config::client_session_config(
+                cfg,
+                args.host.clone(),
+                args.port,
+                args.token.clone(),
+                args.fingerprint.clone(),
+                args.name.clone(),
+                args.side.clone(),
+            )?,
             tx,
             stop,
         )
