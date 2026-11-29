@@ -8,6 +8,7 @@ use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use anyhow::Result;
 
+#[cfg(target_os = "linux")]
 pub const APP_ID: &str = "io.github.shahriar0247.PrecisionKVM";
 #[cfg(target_os = "linux")]
 const SVG: &str = include_str!("../assets/pkvm.svg");

@@ -64,7 +64,19 @@ impl App {
                 SessionMsg::Active(None) => self
                     .status_item
                     .set_text(format!("PrecisionKVM — {}", self.status)),
-                SessionMsg::Links(_) => {}
+                SessionMsg::Links(links) => {
+                    if let Some(l) = links.first() {
+                        let rtt = l
+                            .rtt_ms
+                            .map(|r| format!("{r:.0}ms"))
+                            .unwrap_or_else(|| "…".into());
+                        let arrow = if l.active { " ⇄" } else { "" };
+                        self.status_item.set_text(format!(
+                            "PrecisionKVM — {} @ {} ({rtt}){arrow}",
+                            l.name, l.addr
+                        ));
+                    }
+                }
             }
         }
         while let Ok(ev) = self.menu_rx.try_recv() {
