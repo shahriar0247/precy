@@ -1,0 +1,38 @@
+name: Bug report
+description: Report a reproducible problem with Precy.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: "For vulnerabilities, use SECURITY.md. Never attach pairing keys, typed input, clipboard contents, or private files."
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: "0.2 development / commit SHA"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Both computers
+      description: OS versions, Linux Wayland/Xorg and compositor, host/client roles, and connection type.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps and actual behavior
+      description: Explain the trigger, expected result, actual result, and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: permissions
+    attributes:
+      label: Permissions and recovery
+      description: What permission state does Precy show? Does emergency return, Stop, or Quit recover local input?
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted evidence
+      description: Relevant bounded diagnostics, screenshots, or performance measurements. Review them for private information first.

@@ -374,3 +374,12 @@ selection remains unfinished.
 This checkpoint retains explicit Windows hardware/runtime and physical-test
 limitations regardless of build success. README is the current remaining-work
 and proposed-development list.
+
+## Public repository presentation checkpoint
+
+- Captured and visually reviewed five real Linux native WebKit PNGs: Computers, Displays, Files, Settings, and a fullscreen feed from the paired Mac physical display.
+- Publication-only names and network addresses are normalized before native snapshots. Pairing fields remain hidden. The video image uses generated AppKit artwork with no personal desktop content; screenshots are not performance evidence.
+- Added a separate SVG brand banner, gallery, navigation, contribution/security guidance, changelog, architecture diagram, issue forms, PR template, and a status-based roadmap.
+- Added an explicit Linux maintainer capture mode with fixed output names. It refuses to attach to another running engine, and restores viewer preferences before exiting. Normal sessions cannot invoke capture without the CLI-configured directory.
+- Validation: Linux release desktop build and full native gallery capture passed; macOS desktop `cargo check --locked` passed. Documentation link/anchor and image checks passed; new YAML files parsed successfully; Rust formatting and diff checks passed. All five published images were inspected for private information.
+- Linux was restored as host with its Mac feed reopened after capture. Application feature development and broader physical acceptance remain tracked separately above.

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="440" viewBox="0 0 1440 440" role="img" aria-labelledby="title description">
+  <title id="title">Precy — one desk, every computer</title>
+  <desc id="description">An open-source desktop KVM for Linux, macOS and Windows. Encrypted input, direct files and native video.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#111d29"/><stop offset="1" stop-color="#102d2e"/></linearGradient>
+    <radialGradient id="glow"><stop stop-color="#72e3bd" stop-opacity=".13"/><stop offset="1" stop-color="#72e3bd" stop-opacity="0"/></radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#8ce5c6" opacity=".12"/></pattern>
+  </defs>
+  <rect width="1440" height="440" rx="24" fill="url(#bg)"/>
+  <rect width="1440" height="440" rx="24" fill="url(#grid)"/>
+  <ellipse cx="1140" cy="230" rx="390" ry="300" fill="url(#glow)"/>
+  <g font-family="Inter,Segoe UI,Arial,sans-serif">
+    <rect x="62" y="51" width="78" height="78" rx="21" fill="#72e3bd"/>
+    <g fill="none" stroke="#12342e" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M78 90h45m-36-10-10 10 10 10m26-20 10 10-10 10"/></g>
+    <text x="158" y="109" fill="#f0faf5" font-size="53" font-weight="700" letter-spacing="-2">Precy</text>
+    <text x="64" y="204" fill="#f0faf5" font-size="54" font-weight="650" letter-spacing="-1.5">One desk. Every computer.</text>
+    <text x="66" y="251" fill="#a2b9bc" font-size="23">Cross an edge. Share a file. Bring another screen closer.</text>
+    <text x="66" y="323" fill="#87dfbb" font-size="18" letter-spacing="2">LINUX  /  macOS  /  WINDOWS</text>
+    <text x="66" y="376" fill="#839da4" font-size="16">OPEN SOURCE · MIT LICENSE · IN ACTIVE DEVELOPMENT</text>
+  </g>
+  <g fill="#142b33" stroke="#80ddba" stroke-width="3">
+    <rect x="1000" y="128" width="180" height="138" rx="13"/>
+    <rect x="1200" y="160" width="150" height="112" rx="12" opacity=".8"/>
+    <path d="M1090 267v34m-37 0h74m148-28v25m-25 0h50" stroke-linecap="round"/>
+    <path d="M1160 209h59m-11-11 11 11-11 11" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

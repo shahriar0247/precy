@@ -4060,6 +4060,7 @@ dependencies = [
 name = "precy-desktop"
 version = "0.2.0"
 dependencies = [
+ "cairo-rs",
  "clipboard-rs",
  "directories",
  "ksni",
@@ -4068,6 +4069,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "webkit2gtk",
 ]
 
 [[package]]

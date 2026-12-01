@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod readme_capture;
+
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -237,6 +239,12 @@ fn ui_check_result(app: tauri::AppHandle, passed: bool, message: String) {
 
 fn main() {
     let arguments: Vec<_> = std::env::args().collect();
+    let screenshots = arguments
+        .iter()
+        .position(|argument| argument == "--readme-screenshots")
+        .and_then(|index| arguments.get(index + 1))
+        .map(std::path::PathBuf::from);
+    let screenshots_mode = screenshots.is_some();
     let video_check = arguments
         .iter()
         .position(|argument| {
@@ -256,6 +264,10 @@ fn main() {
     let feed_check = arguments.iter().any(|argument| argument == "--feed-check");
     let ui_check =
         arguments.iter().any(|argument| argument == "--ui-check") || video_check.is_some();
+    if screenshots_mode && control_sync("status".into(), json!({})).is_ok() {
+        eprintln!("Quit the running Precy instance completely before capturing documentation.");
+        std::process::exit(1);
+    }
     let mut owned_engine = None;
     let backend_finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     if control_sync("status".into(), json!({})).is_err() {
@@ -277,7 +289,13 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(ViewerPresentations::default())
+        .manage(readme_capture::CaptureDirectory(screenshots))
         .setup(move |app| {
+            if screenshots_mode {
+                if let Some(window)=app.get_webview_window("main") {
+                    window.set_size(tauri::LogicalSize::new(1280.0,880.0))?;
+                }
+            }
             if owns_engine {
                 let finished=backend_finished.clone();
                 let handle=app.handle().clone();
@@ -328,8 +346,12 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![control, video_frame, viewer_window, viewer_detached, viewer_status, viewer_presentation, record_feed, pick_file, pasted_files, setup_signing, ui_check_result])
+        .invoke_handler(tauri::generate_handler![readme_capture::capture, control, video_frame, viewer_window, viewer_detached, viewer_status, viewer_presentation, record_feed, pick_file, pasted_files, setup_signing, ui_check_result])
         .on_page_load(move |webview, payload| {
+            if screenshots_mode && webview.label()=="main" && payload.event()==tauri::webview::PageLoadEvent::Finished {
+                let _=webview.eval(include_str!("readme_capture.js"));
+                return;
+            }
             if ui_check && webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Finished {
                 if let Some(host)=&video_check {
                     let _=webview.eval(format!("window.__PRECY_VIDEO_CHECK_HOST__={};",json!(host)));

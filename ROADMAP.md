@@ -1,9 +1,48 @@
-# Precy development plan
+# Where Precy goes next
 
-1. **Make failures reproducible.** Capture session transitions, permission state, timeouts, shutdown, and crash location in a bounded local log. Add an integration harness with isolated configs and loopback peers. Exercise reconnect, packet loss, stale endpoints, layout changes, and interrupted shutdown. Keep real desktop permission and click tests as a separate hardware test suite.
-2. **Create one app control interface.** Put typed commands for status, sessions, topology and permission prompts behind an OS-user-only local IPC endpoint. Use that interface from the desktop UI and stdio MCP on each machine. Permission requests run in the GUI session, where the user sees the system prompt. Keep pairing secrets and arbitrary shell execution outside the interface.
-3. **Replace the desktop panel.** Prototype a local React/Vite frontend in Tauri. Use explicit Computers, Displays, Files and Settings views with visible connection and permission states. Package static frontend assets with the app and keep native input capture, injection and UDP in Rust.
-4. **Add transferable files and shortcut profiles.** Use a separate authenticated, encrypted, flow-controlled file channel. Require configured destinations, enforce size limits, avoid overwriting by default and verify complete transfers before publishing. Keep per-platform modifier and chord rules editable, with defaults for copy, paste, new tab, reopen tab and print. Match key-down and key-up even if profiles change mid-session.
-5. **Prototype display streaming and virtual displays separately.** Begin with native capture and hardware encode/decode on the user's hardware. Use encrypted media transport, bounded queues and frame dropping under load. Probe refresh rate, capture capability and codec support before enabling high-frame-rate modes. Treat virtual monitors as a platform-specific capability with explicit installation and permission requirements.
+Precy 0.2 is a development checkpoint, not a completed reliability or high-performance release. This roadmap separates shipped foundations from work that still needs engineering and evidence. It is product direction, without promised delivery dates.
 
-Benchmark input RTT, capture-to-encode, network transport, decode and presentation separately at each resolution and refresh rate. Report median and tail latency, dropped frames, CPU/GPU usage and link utilization. At 144 Hz a refresh interval is about 6.94 ms. A 1 ms input RTT target and a 1 ms full video pipeline are different benchmarks.
+## Foundations in place
+
+- [x] One Rust engine behind the React/Tauri desktop and authenticated local MCP.
+- [x] Encrypted input sessions, reconnect handling, emergency return, and held-input cleanup tests.
+- [x] Display layout editing and visible platform permission controls.
+- [x] Direct encrypted files with progress, cancellation, integrity verification, and interrupted-transfer recovery tests.
+- [x] Native H.264 capture and real Linux↔Mac decode/presentation evidence.
+- [x] Host-side stream quality requests, fullscreen and detached feed windows, and native MKV recording.
+- [x] Bounded structured diagnostics, native fixtures, platform build jobs, and a public verification record.
+
+These checkmarks mean the foundations exist; they do not erase the coverage gaps below. [See the evidence](VERIFICATION.md).
+
+## 1. Trust every crossing
+
+Make daily connection and recovery boring, measurable, and repeatable.
+
+- [ ] Run longer physical-input sessions in both host/client directions on Linux, macOS, and Windows.
+- [ ] Cover denied and revoked permissions, screen changes, negative coordinates, sleep/wake, packet loss, and repeated role changes in a repeatable two-machine lab.
+- [ ] Complete Windows native acceptance for hooks, injection, capture, tray behavior, and packaging.
+- [ ] Validate physical media, brightness, function keys, and individual shortcut overrides across platforms.
+- [ ] Improve first-run pairing and trusted-device identity beyond a shared pairing key.
+
+## 2. Make the feed feel local
+
+Profile the pipeline before promising a refresh rate.
+
+- [ ] Isolate capture, encode, transport, decode, presentation, and physical scanout costs at each resolution.
+- [ ] Reduce copies and queueing; investigate a native GPU viewer where the system webview limits throughput.
+- [ ] Adapt stream quality to measured network and decode capacity.
+- [ ] Validate sustained high-refresh modes on hardware that can actually capture and present them.
+- [ ] Exercise background/minimized recording, save-picker workflows, long recordings, and disk-pressure recovery.
+- [ ] Expand source-side scaling and validate hardware codec paths across platforms.
+
+The latest LAN motion results and their limits are [recorded here](VERIFICATION.md#motion-benchmarks-and-limits). A 144 Hz refresh interval is about 6.94 ms. Input RTT and full video latency are different measurements; a frame-rate setting is not a performance result.
+
+## 3. One workspace across machines
+
+- [ ] Finish virtual-display lifecycle and crash-cleanup coverage for Linux and Windows providers, plus selectable pixel-exact Mac modes.
+- [ ] Validate expanded monitor mapping and legacy focus-control IPC; keep the normal video feed view-only by default.
+- [ ] Grow Files into a queue with folders and richer recovery.
+- [ ] Explore opt-in encrypted clipboard sharing with explicit privacy controls.
+- [ ] Add a content-free diagnostic export and clearer actionable connection health.
+
+Pick a concrete workflow and help verify it. [Contributing](CONTRIBUTING.md) explains how to propose, build, test, and report a change.

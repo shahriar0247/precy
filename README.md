@@ -1,12 +1,22 @@
-<p align="center"><img src="assets/precy.svg" width="88" alt="Precy"></p>
-<h1 align="center">Precy</h1>
-<p align="center"><strong>One keyboard. One mouse. Your whole workspace.</strong></p>
-<p align="center">A local-network KVM for Linux, macOS and Windows.<br>Arrange your computers, cross an edge, and keep working.</p>
-<p align="center"><a href="https://github.com/shahriar0247/precy/actions/workflows/build.yml">Builds</a> · <a href="#get-started">Get started</a> · <a href="#feature-status">Feature status</a> · <a href="VERIFICATION.md">Verification evidence</a></p>
+<p align="center"><img src="assets/readme-banner.svg" width="100%" alt="Precy — one desk, every computer. Open-source KVM for Linux, macOS and Windows."></p>
+
+<p align="center">
+  <a href="https://github.com/shahriar0247/precy/actions/workflows/build.yml"><img src="https://github.com/shahriar0247/precy/actions/workflows/build.yml/badge.svg?branch=main" alt="Desktop build status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-87dfbb?style=flat-square" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/status-0.2%20development-e9c46a?style=flat-square" alt="0.2 development release">
+  <img src="https://img.shields.io/badge/engine-Rust-dea584?style=flat-square&amp;logo=rust" alt="Rust engine">
+  <img src="https://img.shields.io/badge/desktop-Tauri%20%2B%20React-70c8d7?style=flat-square" alt="Tauri and React desktop">
+</p>
+
+<p align="center"><strong>A private workspace across your computers.</strong><br>Encrypted input sharing, direct files, and native display streaming over your LAN.</p>
+<p align="center"><a href="#get-started">Get started</a> · <a href="#screenshots">Screenshots</a> · <a href="#feature-status">Platform &amp; feature status</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 
 Use your laptop's keyboard on your Mac, move the pointer back to Linux, or send a file without uploading it to a cloud service. Precy brings computers, display layouts, files, permissions and diagnostics together in a React desktop interface backed by one Rust engine.
 
-**0.2 development release:** real Linux/macOS input and encrypted file transfers have passed native tests. Display streaming has decoded and presented frames in both directions. Viewer control, expanded monitor mapping and optional virtual displays are newer and need more live coverage. This is a usable development build, not a claim that every requested feature is finished. The [verification log](VERIFICATION.md) records the evidence and remaining checks.
+> **Development release, with evidence.** Linux and macOS have live input, file-transfer, and video tests. Windows has an implemented backend and build checks; native Windows acceptance remains open. High-refresh streaming is still a performance goal. [See exactly what is verified →](VERIFICATION.md)
+
+[![Precy Computers page showing an active input session and a connected Mac](assets/screenshots/computers.png)](assets/screenshots/computers.png)
+<p align="center"><sub>Real Linux desktop build connected to a Mac. Publication-only machine names and addresses are normalized.</sub></p>
 
 ## Made for a shared desk
 
@@ -16,6 +26,21 @@ Use your laptop's keyboard on your Mac, move the pointer back to Linux, or send 
 - **Move files directly.** Both computers show progress, cancellation and completed transfers. Interrupted copies can resume and are verified before publication.
 - **Make shortcuts yours.** Choose native, Alt/Command or Alt/Control profiles and individual key overrides, including media keys.
 - **Inspect the real app.** Authenticated local MCP changes the running engine rather than a disconnected simulation.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/displays.png"><img src="assets/screenshots/displays.png" alt="Precy display layout with a remote screen beside the local computer"></a><br><strong>Arrange your desk</strong><br>Place real screens around your computer and define the shared edge.</td>
+    <td width="50%"><a href="assets/screenshots/video-feed.png"><img src="assets/screenshots/video-feed.png" alt="Fullscreen Precy video feed streaming generated artwork from the Mac physical display"></a><br><strong>Bring another screen closer</strong><br>Fullscreen or a dedicated window, with independent edge input.</td>
+  </tr>
+  <tr>
+    <td><a href="assets/screenshots/files.png"><img src="assets/screenshots/files.png" alt="Precy Files page with native file picker, paste, and received-files controls"></a><br><strong>Keep files on your network</strong><br>Direct encrypted transfer with cancellation, resume, and integrity checks.</td>
+    <td><a href="assets/screenshots/settings.png"><img src="assets/screenshots/settings.png" alt="Precy Settings page showing permission controls, shortcut overrides, and a hidden pairing key"></a><br><strong>See what is allowed</strong><br>Permission state, request controls, shortcuts, and pairing in one place.</td>
+  </tr>
+</table>
+
+These are native screenshots of the real application. The video scene is generated artwork streamed from a physical Mac display; it contains no personal desktop content and is not a benchmark. [Capture notes and reproducibility](docs/SCREENSHOTS.md).
 
 ## Get started
 
@@ -172,7 +197,7 @@ Contributions should include a reproducible user workflow, meaningful tests and 
 - Physical volume, brightness, playback and function-key checks across operating systems.
 - Native file-picker/clipboard-paste workflow checks; more interrupted-transfer cases.
 - Linux/Windows virtual-display creation, removal and crash recovery; selectable pixel-exact Mac modes.
-- A controlled benchmark of the newer video pipeline and broader permission-preservation checks. Accessibility remained granted across the tested certificate-signed Mac update; Screen Recording still needs a grant on the current installation.
+- A controlled benchmark of the newer video pipeline and broader permission-preservation checks. Accessibility remained granted across the tested certificate-signed Mac update; Screen Recording is granted on the tested Mac; permission preservation across more machines and updates still needs coverage.
 
 These remain open; they are not hidden behind a completed checkbox.
 
@@ -191,6 +216,20 @@ Profile capture, encoding, transport, decoding and presentation separately. Redu
 Grow the display canvas into a complete monitor workspace with dependable virtual-display lifecycle management. Expand Files into a transfer queue with folder support and better recovery. Explore opt-in encrypted clipboard sharing, easier pairing and a content-free diagnostic export that makes bugs reproducible without exposing what you type or copy.
 
 This is product direction, not a promise that these features already exist or a dated delivery schedule.
+
+## Project guide
+
+| Looking for… | Start here |
+|---|---|
+| Build and permission setup | [Install from source](#install-from-source) · [Permissions](#permissions-you-can-see) |
+| Current behavior and limitations | [Feature status](#feature-status) · [Verification log](VERIFICATION.md) |
+| What changed | [Changelog](CHANGELOG.md) |
+| How the engine fits together | [Architecture](docs/ARCHITECTURE.md) |
+| Help fixing or testing Precy | [Contributing](CONTRIBUTING.md) · [Open issues](https://github.com/shahriar0247/precy/issues) |
+| A security concern | [Security policy and private reporting](SECURITY.md) |
+| Future direction | [What is left](#what-is-left) · [Roadmap](ROADMAP.md) |
+
+Bug reports are most useful with both OS versions, roles, permission state, a reproducible trigger, and redacted diagnostics. Please keep pairing keys, private files, clipboard data, and personal desktop captures out of public issues.
 
 ## License
 

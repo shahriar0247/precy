@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security reports
+    url: https://github.com/shahriar0247/precy/blob/current/SECURITY.md
+    about: Read the private reporting guidance before posting vulnerability details.
+  - name: Setup and known limitations
+    url: https://github.com/shahriar0247/precy/blob/current/README.md
+    about: Check setup, permissions, measured performance, and current development status.

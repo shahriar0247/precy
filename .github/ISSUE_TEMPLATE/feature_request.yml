@@ -1,0 +1,23 @@
+name: Feature proposal
+description: Suggest an improvement with a concrete use case.
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow and the problem with the current behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Include the platforms involved and how a user would reach this feature.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would we verify it works?
+      description: Concrete success criteria, relevant hardware constraints, and alternatives you considered.
