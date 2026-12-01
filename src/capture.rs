@@ -44,7 +44,7 @@ pub fn displays() -> Vec<serde_json::Value> {
             let display=CGDisplay::new(id);
             let mode=display.display_mode()?;
             let bounds=display.bounds();
-            Some(serde_json::json!({"id":id,"primary":display.is_main(),"width":mode.pixel_width(),"height":mode.pixel_height(),"logical_width":bounds.size.width as u32,"logical_height":bounds.size.height as u32,"x":bounds.origin.x as i32,"y":bounds.origin.y as i32}))
+            Some(serde_json::json!({"id":id,"primary":display.is_main(),"refresh_hz":mode.refresh_rate(),"width":mode.pixel_width(),"height":mode.pixel_height(),"logical_width":bounds.size.width as u32,"logical_height":bounds.size.height as u32,"x":bounds.origin.x as i32,"y":bounds.origin.y as i32}))
         }).collect();
     }
     #[cfg(target_os = "windows")]
@@ -149,7 +149,13 @@ mod native {
         #[cfg(target_os = "macos")]
         fn precy_capture_permission(request: c_int) -> c_int;
         #[cfg(target_os = "macos")]
-        fn precy_capture_start(fps: u32, bitrate: u32, display: u32) -> *mut c_void;
+        fn precy_capture_start_scaled(
+            fps: u32,
+            bitrate: u32,
+            display: u32,
+            width: u32,
+            height: u32,
+        ) -> *mut c_void;
         fn precy_capture_status(
             capture: *mut c_void,
             error: *mut c_char,
@@ -177,13 +183,16 @@ mod native {
             }
         }
         #[cfg(target_os = "macos")]
-        pub fn start(fps: u32, bitrate: u32, display: u32) -> Result<Self, String> {
-            let handle = unsafe { precy_capture_start(fps, bitrate, display) };
-            if handle.is_null() {
-                Err("Unsupported capture settings".into())
-            } else {
-                Self::from_raw(handle)
-            }
+        pub fn start_scaled(
+            fps: u32,
+            bitrate: u32,
+            display: u32,
+            width: u32,
+            height: u32,
+        ) -> Result<Self, String> {
+            Self::from_raw(unsafe {
+                precy_capture_start_scaled(fps, bitrate, display, width, height)
+            })
         }
         pub fn status(&self) -> Result<Option<bool>, String> {
             let mut message = [0i8; 512];

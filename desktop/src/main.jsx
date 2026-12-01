@@ -174,8 +174,37 @@ function DisplayMap({ screens, local, onChange }) {
   );
 }
 
+const detachedWindow =
+  new URLSearchParams(location.search).get("viewer") === "1";
 function App() {
-  const [page, setPage] = useState("Computers");
+  const [page, setPage] = useState(detachedWindow ? "Video feed" : "Computers");
+  const [detached, setDetached] = useState(false);
+  const handoff = useRef(false);
+  useEffect(() => {
+    if (detachedWindow) return;
+    const check = () =>
+      handoff.current
+        ? undefined
+        : invoke("viewer_detached")
+            .then(setDetached)
+            .catch(() => {});
+    check();
+    const timer = setInterval(check, 500);
+    return () => clearInterval(timer);
+  }, []);
+  async function detachFeed() {
+    handoff.current = true;
+    setDetached(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    try {
+      await invoke("viewer_window", { action: "open", fullscreen: true });
+    } catch (error) {
+      setDetached(false);
+      setError(String(error));
+    } finally {
+      handoff.current = false;
+    }
+  }
   const [videoHost, setVideoHost] = useState("");
   const [state, setState] = useState(null);
   const [error, setError] = useState("");
@@ -206,7 +235,7 @@ function App() {
       (view && !videoWasActive.current.view) ||
       (share && !videoWasActive.current.share)
     )
-      setPage(view ? "Video feed" : "Displays");
+      setPage(view || detachedWindow ? "Video feed" : "Displays");
     videoWasActive.current = { view, share };
   }, [state?.video?.view?.state, state?.video?.share?.state]);
   useEffect(() => {
@@ -331,7 +360,7 @@ function App() {
   }
   const running = state?.running;
   return (
-    <div className="app">
+    <div className={detachedWindow ? "app detached-feed" : "app"}>
       <aside>
         <div className="brand">
           <span className="brand-symbol">↔</span> Precy
@@ -657,6 +686,9 @@ function App() {
         {state && page === "Video feed" && (
           <VideoPanel
             mode="view"
+            detached={detached}
+            detach={detachedWindow ? undefined : detachFeed}
+            detachedWindow={detachedWindow}
             state={state}
             act={act}
             busy={busy}

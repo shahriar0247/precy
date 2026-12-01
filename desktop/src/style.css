@@ -443,3 +443,124 @@ input[type="number"] {
     white-space: nowrap;
   }
 }
+
+.feed-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 18px;
+  margin: 18px 0;
+  border: 1px solid #31494b;
+  border-radius: 12px;
+  background: #132326;
+}
+.feed-options h3,
+.feed-options p,
+.feed-options small {
+  flex-basis: 100%;
+  margin: 0;
+}
+.feed-options label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.feed-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px;
+  background: #142427;
+  border-radius: 8px;
+}
+.feed-toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.feed-toolbar input[type="checkbox"] {
+  width: auto;
+}
+.feed-toolbar small {
+  font-size: 11px;
+  opacity: 0.75;
+}
+.feed-player .video-canvas,
+.feed-immersive .video-canvas {
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+}
+.video-viewport {
+  overflow: auto;
+  background: #000;
+}
+.feed-immersive {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: #000;
+  color: #eef9f6;
+  display: flex;
+  flex-direction: column;
+}
+.feed-immersive .feed-toolbar {
+  border-radius: 0;
+  flex-shrink: 0;
+}
+.feed-immersive .video-viewport {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+}
+.feed-immersive .video-viewport.fit-native {
+  display: block;
+}
+.feed-immersive > p {
+  margin: 3px 10px;
+  font-size: 11px;
+}
+.feed-edge-note {
+  font-size: 12px;
+  opacity: 0.8;
+}
+.detached-feed aside,
+.detached-feed main > header {
+  display: none;
+}
+.detached-feed main {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-width: none;
+}
+.detached-feed .feed-panel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+.detached-feed
+  .feed-panel
+  > :not(.feed-player):not(.feed-immersive):not(.video-error) {
+  display: none;
+}
+.feed-immersive.chrome-hidden .feed-toolbar {
+  position: absolute;
+  top: -100%;
+  pointer-events: none;
+}
+.feed-immersive.chrome-hidden > p {
+  display: none;
+}
+.feed-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-basis: 100%;
+}
+.feed-immersive.chrome-hidden {
+  cursor: none;
+}

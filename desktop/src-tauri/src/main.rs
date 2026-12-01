@@ -6,8 +6,7 @@ use std::{
     net::TcpStream,
     time::Duration,
 };
-#[cfg(target_os = "linux")]
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[tauri::command]
 async fn control(command: String, arguments: Value) -> Result<Value, String> {
@@ -59,6 +58,97 @@ fn control_sync(command: String, arguments: Value) -> Result<Value, String> {
         return Err(error.into());
     }
     Ok(value)
+}
+
+#[derive(Default)]
+struct ViewerPresentations(std::sync::Mutex<std::collections::HashMap<String, Value>>);
+
+#[tauri::command]
+fn viewer_presentation(window: tauri::WebviewWindow, app: tauri::AppHandle, presentation: Value) {
+    let state = app.state::<ViewerPresentations>();
+    state.0.lock().unwrap().insert(
+        window.label().to_owned(),
+        json!({
+            "width":presentation["width"].as_u64(),"height":presentation["height"].as_u64(),
+            "presented":presentation["presented"].as_u64(),
+            "recording_supported":presentation["recording_supported"].as_bool()
+        }),
+    );
+}
+
+#[tauri::command]
+fn viewer_status(window: tauri::WebviewWindow, app: tauri::AppHandle) -> Value {
+    let state = app.state::<ViewerPresentations>();
+    json!({"fullscreen":window.is_fullscreen().unwrap_or(false),"detached":app.get_webview_window("feed").is_some(),"presentations":state.0.lock().unwrap().clone()})
+}
+
+#[tauri::command]
+fn viewer_detached(app: tauri::AppHandle) -> bool {
+    app.get_webview_window("feed").is_some()
+}
+
+#[tauri::command]
+async fn viewer_window(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    action: String,
+    fullscreen: bool,
+) -> Result<(), String> {
+    match action.as_str() {
+        "fullscreen" => window
+            .set_fullscreen(fullscreen)
+            .map_err(|error| error.to_string()),
+        "open" => {
+            if let Some(feed) = app.get_webview_window("feed") {
+                feed.set_fullscreen(fullscreen)
+                    .map_err(|error| error.to_string())?;
+                return feed.set_focus().map_err(|error| error.to_string());
+            }
+            tauri::WebviewWindowBuilder::new(
+                &app,
+                "feed",
+                tauri::WebviewUrl::App("index.html?viewer=1".into()),
+            )
+            .title("Precy · Video feed")
+            .inner_size(1280.0, 800.0)
+            .min_inner_size(480.0, 320.0)
+            .fullscreen(fullscreen)
+            .build()
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        }
+        "close" => {
+            if let Some(feed) = app.get_webview_window("feed") {
+                feed.close().map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
+        _ => Err("Unknown viewer window action".into()),
+    }
+}
+
+#[tauri::command]
+async fn record_feed(app: tauri::AppHandle) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("Record received H.264 video")
+            .set_file_name("Precy-recording.mkv")
+            .add_filter("Matroska H.264 video", &["mkv"])
+            .blocking_save_file()
+        else {
+            return Ok(json!({"cancelled":true}));
+        };
+        let path = file.into_path().map_err(|error| error.to_string())?;
+        control_sync(
+            "video_record".into(),
+            json!({"path":path.to_string_lossy()}),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -149,12 +239,21 @@ fn main() {
     let arguments: Vec<_> = std::env::args().collect();
     let video_check = arguments
         .iter()
-        .position(|argument| argument == "--video-check" || argument == "--video-benchmark")
+        .position(|argument| {
+            argument == "--video-check"
+                || argument == "--video-benchmark"
+                || argument == "--video-benchmark-scaled"
+                || argument == "--feed-check"
+        })
         .and_then(|index| arguments.get(index + 1))
         .cloned();
     let video_benchmark = arguments
         .iter()
-        .any(|argument| argument == "--video-benchmark");
+        .any(|argument| argument == "--video-benchmark" || argument == "--video-benchmark-scaled");
+    let arguments_scaled_benchmark = arguments
+        .iter()
+        .any(|argument| argument == "--video-benchmark-scaled");
+    let feed_check = arguments.iter().any(|argument| argument == "--feed-check");
     let ui_check =
         arguments.iter().any(|argument| argument == "--ui-check") || video_check.is_some();
     let mut owned_engine = None;
@@ -177,6 +276,7 @@ fn main() {
     let owns_engine = owned_engine.is_some();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(ViewerPresentations::default())
         .setup(move |app| {
             if owns_engine {
                 let finished=backend_finished.clone();
@@ -228,16 +328,25 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![control, video_frame, pick_file, pasted_files, setup_signing, ui_check_result])
+        .invoke_handler(tauri::generate_handler![control, video_frame, viewer_window, viewer_detached, viewer_status, viewer_presentation, record_feed, pick_file, pasted_files, setup_signing, ui_check_result])
         .on_page_load(move |webview, payload| {
-            if ui_check && payload.event() == tauri::webview::PageLoadEvent::Finished {
+            if ui_check && webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Finished {
                 if let Some(host)=&video_check {
                     let _=webview.eval(format!("window.__PRECY_VIDEO_CHECK_HOST__={};",json!(host)));
                     if video_benchmark {let _=webview.eval("window.__PRECY_VIDEO_BENCHMARK__=true;");}
                 }
+                if arguments_scaled_benchmark {
+                    let _=webview.eval("window.__PRECY_SCALED_BENCHMARK__=true;");
+                }
+                if feed_check {
+                    let recording=std::env::temp_dir().join(format!("precy-feed-check-{}.mkv",std::process::id()));
+                    let _=webview.eval(format!("window.__PRECY_FEED_CHECK__={};",json!(recording.to_string_lossy())));
+                }
                 let _ = webview.eval(r#"
                     (async () => {
                         const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+                        const originalFeedPreferences=localStorage.getItem('precy-feed-preferences');
+                        const restoreFeedPreferences=()=>{if(originalFeedPreferences===null)localStorage.removeItem('precy-feed-preferences');else localStorage.setItem('precy-feed-preferences',originalFeedPreferences);};
                         const choose = async (label, value) => {
                             const trigger = document.querySelector(`[role="combobox"][aria-label="${label}"]`);
                             if (!trigger) throw Error('Missing dropdown: ' + label);
@@ -267,6 +376,12 @@ fn main() {
                             if (window.__PRECY_VIDEO_CHECK_HOST__) {
                                 [...document.querySelectorAll('nav button')].find(button => button.textContent === 'Video feed').click();
                                 await wait(200);
+                                if(window.__PRECY_VIDEO_BENCHMARK__ || window.__PRECY_FEED_CHECK__) {
+                                    await choose('Stream resolution',window.__PRECY_SCALED_BENCHMARK__?'1920x1080':'native');
+                                    const fps=document.querySelector('input[aria-label="Requested stream fps"]');
+                                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(fps,'144');
+                                    fps.dispatchEvent(new Event('input',{bubbles:true}));await wait(100);
+                                }
                                 const input=document.querySelector('input[aria-label="Remote computer address"]');
                                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,window.__PRECY_VIDEO_CHECK_HOST__);
                                 input.dispatchEvent(new Event('input',{bubbles:true}));
@@ -277,16 +392,58 @@ fn main() {
                                     const error=document.querySelector('.video-error');
                                     if(error) throw Error(error.textContent);
                                     const canvas=document.querySelector('.video-canvas');
-                                    if(Number(canvas?.dataset.presented)>=3) {rendered={width:Number(canvas.dataset.sourceWidth),height:Number(canvas.dataset.sourceHeight),presentation_width:canvas.width,presentation_height:canvas.height,presented:Number(canvas.dataset.presented)};break;}
+                                    if(Number(canvas?.dataset.presented)>=3) {rendered={width:Number(canvas.dataset.sourceWidth),height:Number(canvas.dataset.sourceHeight),presentation_width:canvas.width,presentation_height:canvas.height,renderer:canvas.dataset.renderer,presented:Number(canvas.dataset.presented)};break;}
                                     await wait(150);
                                 }
                                 if(!rendered) throw Error('No decoded display frames presented within 30 seconds');
+                                if(window.__PRECY_FEED_CHECK__) {
+                                    await choose('Stream resolution','1920x1080');
+                                    const fps=document.querySelector('input[aria-label="Requested stream fps"]');
+                                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(fps,'30');
+                                    fps.dispatchEvent(new Event('input',{bubbles:true}));await wait(100);
+                                    [...document.querySelectorAll('button')].find(button=>button.textContent==='Apply stream settings').click();
+                                    let scaled=false;
+                                    for(let attempt=0;attempt<200;attempt++) {
+                                        const canvas=document.querySelector('.video-canvas');
+                                        if(Number(canvas?.dataset.sourceWidth)>0 && Number(canvas.dataset.sourceWidth)<=1920 && Number(canvas.dataset.sourceHeight)<=1080 && Number(canvas.dataset.presented)>=3){scaled=true;break;}
+                                        await wait(100);
+                                    }
+                                    if(!scaled) throw Error('Source-side stream resolution request did not reach the renderer');
+                                    [...document.querySelectorAll('button')].find(button=>button.textContent==='Fullscreen').click();await wait(500);
+                                    if(!(await window.__TAURI_INTERNALS__.invoke('viewer_status')).fullscreen) throw Error('Native fullscreen did not activate');
+                                    [...document.querySelectorAll('button')].find(button=>button.textContent==='Exit fullscreen · Esc').click();await wait(300);
+                                    let initial;
+                                    for(let attempt=0;attempt<100;attempt++) {
+                                        initial=await window.__TAURI_INTERNALS__.invoke('control',{command:'status',arguments:{}});
+                                        if(initial.video.view.target_fps===30)break;
+                                        await wait(100);
+                                    }
+                                    if(initial.video.view.target_fps!==30)throw Error('Frame-rate negotiation was not applied: '+JSON.stringify(initial.video.view));
+                                    await window.__TAURI_INTERNALS__.invoke('control',{command:'video_record',arguments:{path:window.__PRECY_FEED_CHECK__}});
+                                    await wait(2500);
+                                    const recorded=await window.__TAURI_INTERNALS__.invoke('control',{command:'video_stop_record',arguments:{}});
+                                    if(recorded.bytes<=0 || recorded.error) throw Error('Native H.264 recording failed: '+JSON.stringify(recorded));
+                                    [...document.querySelectorAll('button')].find(button=>button.textContent==='Open separate fullscreen window').click();
+                                    let detached;
+                                    for(let attempt=0;attempt<200;attempt++) {
+                                        detached=await window.__TAURI_INTERNALS__.invoke('viewer_status');
+                                        if(detached.presentations.feed?.presented>=3)break;
+                                        await wait(100);
+                                    }
+                                    if(!(detached.presentations.feed?.presented>=3)) throw Error('Detached feed did not present frames');
+                                    await window.__TAURI_INTERNALS__.invoke('viewer_window',{action:'close',fullscreen:false});await wait(700);
+                                    const returned=await window.__TAURI_INTERNALS__.invoke('control',{command:'status',arguments:{}});
+                                    if(returned.running!==initial.running || returned.role!==initial.role) throw Error('Closing the feed changed the input session');
+                                    rendered={...rendered,scaled:true,fullscreen:true,detached:detached.presentations.feed,recorded_bytes:recorded.bytes,recording_path:window.__PRECY_FEED_CHECK__,input_session_preserved:true};
+                                }
                                 if(window.__PRECY_VIDEO_BENCHMARK__) {
+                                    [...document.querySelectorAll('button')].find(button=>button.textContent==='Fullscreen').click();
                                     await wait(20000);
                                     const canvas=document.querySelector('.video-canvas');
-                                    rendered={width:Number(canvas.dataset.sourceWidth),height:Number(canvas.dataset.sourceHeight),presentation_width:canvas.width,presentation_height:canvas.height,presented:Number(canvas.dataset.presented),...JSON.parse(canvas.dataset.metrics||'{}')};
+                                    rendered={width:Number(canvas.dataset.sourceWidth),height:Number(canvas.dataset.sourceHeight),presentation_width:canvas.width,presentation_height:canvas.height,renderer:canvas.dataset.renderer,presented:Number(canvas.dataset.presented),...JSON.parse(canvas.dataset.metrics||'{}')};
                                 }
                                 await window.__TAURI_INTERNALS__.invoke('control',{command:'video_stop_view',arguments:{}});
+                                restoreFeedPreferences();
                                 await window.__TAURI_INTERNALS__.invoke('ui_check_result',{passed:true,message:'Encrypted remote video decoded and drawn: '+JSON.stringify(rendered)});
                                 return;
                             }
@@ -345,15 +502,21 @@ fn main() {
                                     await window.__TAURI_INTERNALS__.invoke('control', {command:'set_role', arguments:{role:original.role}});
                                 }
                             }
+                            restoreFeedPreferences();
                             await window.__TAURI_INTERNALS__.invoke('ui_check_result', { passed:true, message:'Engine connected; navigation, dropdown contrast and selection, settings/layout, and client Start/Stop passed; WebCodecs decoder: ' + Boolean(window.VideoDecoder) });
                         } catch (error) {
+                            restoreFeedPreferences();
                             await window.__TAURI_INTERNALS__.invoke('ui_check_result', { passed:false, message:String(error) });
                         }
                     })();
                 "#);
             }
         })
-        .on_window_event(|_, event| {
+        .on_window_event(|window, event| {
+            if window.label() == "feed" {
+                if matches!(event, tauri::WindowEvent::Destroyed) { let _=window.app_handle().emit("viewer-return",()); }
+                return;
+            }
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 let _ = control_sync("quit".into(), json!({}));
             }

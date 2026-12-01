@@ -39,6 +39,10 @@ int precy_signing_adhoc(void) {
 @property uint32_t fps;
 @property uint32_t bitrate;
 @property uint32_t display;
+@property uint32_t maxWidth;
+@property uint32_t maxHeight;
+@property uint32_t nativeWidth;
+@property uint32_t nativeHeight;
 @property NSInteger pending;
 @property BOOL ready;
 @property BOOL stopped;
@@ -85,6 +89,12 @@ static void precy_encoded(void *context, void *frame, OSStatus status, VTEncodeI
             if (!mode) { [self fail:@"Cannot inspect the selected display mode."]; return; }
             self.width = (uint32_t)CGDisplayModeGetPixelWidth(mode) & ~1u;
             self.height = (uint32_t)CGDisplayModeGetPixelHeight(mode) & ~1u;
+            self.nativeWidth = self.width; self.nativeHeight = self.height;
+            if (self.maxWidth && self.maxHeight) {
+                double scale = MIN(1.0, MIN((double)self.maxWidth/self.width, (double)self.maxHeight/self.height));
+                self.width = MAX(2u, (uint32_t)(self.width*scale) & ~1u);
+                self.height = MAX(2u, (uint32_t)(self.height*scale) & ~1u);
+            }
             if (mode) CGDisplayModeRelease(mode);
             if (!self.width || !self.height || self.width > 8192 || self.height > 8192) {
                 [self fail:@"Display resolution is unsupported by this capture pipeline."]; return;
@@ -215,13 +225,20 @@ void *precy_capture_start(uint32_t fps,uint32_t bitrate,uint32_t display) {
     PrecyCapture *capture = [PrecyCapture new]; capture.fps = fps; capture.bitrate = bitrate; capture.display = display;
     [capture begin]; return (__bridge_retained void *)capture;
 }
+void *precy_capture_start_scaled(uint32_t fps,uint32_t bitrate,uint32_t display,uint32_t width,uint32_t height) {
+    if (fps < 1 || fps > 144 || bitrate < 1000000 || bitrate > 500000000 || width > 8192 || height > 8192) return NULL;
+    if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
+    PrecyCapture *capture = [PrecyCapture new]; capture.fps=fps; capture.bitrate=bitrate; capture.display=display;
+    capture.maxWidth=width; capture.maxHeight=height;
+    [capture begin]; return (__bridge_retained void *)capture;
+}
 int precy_capture_status(void *handle,char *error,size_t capacity,int *hardware) {
     PrecyCapture *capture = (__bridge PrecyCapture *)handle;
     double now = NSDate.date.timeIntervalSince1970;
     if (capture.width && now-capture.lastModeCheck > 1) {
         capture.lastModeCheck=now;
         CGDisplayModeRef mode=CGDisplayCopyDisplayMode(capture.display);
-        if (!mode || (CGDisplayModeGetPixelWidth(mode)&~1u)!=capture.width || (CGDisplayModeGetPixelHeight(mode)&~1u)!=capture.height) {
+        if (!mode || (CGDisplayModeGetPixelWidth(mode)&~1u)!=capture.nativeWidth || (CGDisplayModeGetPixelHeight(mode)&~1u)!=capture.nativeHeight) {
             [capture fail:@"Display configuration changed. Reconnecting capture at the new resolution."];
         }
         if(mode)CGDisplayModeRelease(mode);

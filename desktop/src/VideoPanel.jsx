@@ -1,13 +1,70 @@
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import ViewerInput from "./ViewerInput";
+import FeedToolbar from "./FeedToolbar";
+import { createVideoRenderer } from "./videoRenderer";
 import Dropdown from "./Dropdown";
 import { avcConfig, avcSample } from "./h264";
+function readFeedPreferences() {
+  try {
+    const value = JSON.parse(
+      localStorage.getItem("precy-feed-preferences") || "{}",
+    );
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
+}
 const control = (command, arguments_ = {}) =>
   invoke("control", { command, arguments: arguments_ });
 
-function Viewer({ report, host }) {
+function Viewer({ report, detach, detachedWindow, recording }) {
+  const feedPreferences = readFeedPreferences();
+  const [fullscreen, setFullscreen] = useState(Boolean(detachedWindow));
+  const [fit, setFit] = useState(
+    feedPreferences.fit === "native" ? "native" : "fit",
+  );
+  const [stats, setStats] = useState(feedPreferences.stats !== false);
+  const [surface, setSurface] = useState(
+    feedPreferences.renderer === "gpu" ? "gpu" : "canvas",
+  );
+  const [chromeVisible, setChromeVisible] = useState(true);
+  useEffect(() => {
+    if (!fullscreen) {
+      setChromeVisible(true);
+      return;
+    }
+    let timer;
+    const reveal = () => {
+      setChromeVisible(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setChromeVisible(false), 2500);
+    };
+    reveal();
+    window.addEventListener("mousemove", reveal);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("mousemove", reveal);
+    };
+  }, [fullscreen]);
+  useEffect(() => {
+    try {
+      const previous = JSON.parse(
+        localStorage.getItem("precy-feed-preferences") || "{}",
+      );
+      localStorage.setItem(
+        "precy-feed-preferences",
+        JSON.stringify({ ...previous, fit, stats, renderer: surface }),
+      );
+    } catch {}
+  }, [fit, stats, surface]);
+  const presentation = useRef({ fullscreen, fit, detachedWindow });
+  presentation.current = { fullscreen, fit, detachedWindow };
   const canvas = useRef(null);
+  const surfaceMode = useRef(surface);
+  const selectRenderer = (value) => {
+    surfaceMode.current = value;
+    setSurface(value);
+  };
   const [metrics, setMetrics] = useState(null);
   const [inputRegion, setInputRegion] = useState(null);
   useEffect(() => {
@@ -25,6 +82,7 @@ function Viewer({ report, host }) {
       streamHeight,
       decodedId = 0;
     let regionKey;
+    let renderer, rendererCanvas;
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     function fail(error) {
       if (!stopped) {
@@ -43,13 +101,17 @@ function Viewer({ report, host }) {
         const target = canvas.current;
         if (target) {
           const aspect = frame.displayWidth / frame.displayHeight;
-          const width = Math.max(
+          let width = Math.max(
             1,
             Math.min(
               target.parentElement.clientWidth,
-              window.innerHeight * 0.65 * aspect,
+              (presentation.current.fullscreen
+                ? target.parentElement.clientHeight
+                : window.innerHeight - 290) * aspect,
             ),
           );
+          if (presentation.current.fit === "native")
+            width = frame.displayWidth / (window.devicePixelRatio || 1);
           const height = width / aspect;
           const pixels = window.devicePixelRatio || 1;
           const paintWidth = Math.max(
@@ -69,13 +131,42 @@ function Viewer({ report, host }) {
             target.width = paintWidth;
             target.height = paintHeight;
           }
-          target
-            .getContext("2d", { alpha: false, desynchronized: true })
-            .drawImage(frame, 0, 0, paintWidth, paintHeight);
+          try {
+            if (rendererCanvas !== target) {
+              renderer?.close();
+              renderer = createVideoRenderer(target, surfaceMode.current);
+              rendererCanvas = target;
+            }
+            renderer.draw(frame, paintWidth, paintHeight);
+          } catch (error) {
+            renderer?.close();
+            renderer = undefined;
+            rendererCanvas = undefined;
+            if (surfaceMode.current === "gpu") {
+              surfaceMode.current = "canvas";
+              setSurface("canvas");
+              frame.close();
+              return void (raf = requestAnimationFrame(draw));
+            }
+            frame.close();
+            fail(error);
+            return;
+          }
+          target.dataset.renderer = renderer.name;
           target.dataset.sourceWidth = String(frame.displayWidth);
           target.dataset.sourceHeight = String(frame.displayHeight);
           presented++;
           target.dataset.presented = String(presented);
+          if (presented === 1 || performance.now() - lastReport > 1000)
+            invoke("viewer_presentation", {
+              presentation: {
+                width: frame.displayWidth,
+                height: frame.displayHeight,
+                presented,
+                recording_supported: true,
+              },
+            }).catch(() => {});
+
           if (info?.local_captured_us > 0) {
             const age =
               performance.timeOrigin +
@@ -202,29 +293,49 @@ function Viewer({ report, host }) {
     run().catch(fail);
     return () => {
       stopped = true;
+      renderer?.close();
       cancelAnimationFrame(raf);
       pending?.close();
       if (decoder?.state !== "closed") decoder?.close();
-      control("video_stop_view").catch(() => {});
     };
   }, []);
   return (
-    <>
-      <div className="video-viewport">
+    <div
+      className={
+        fullscreen
+          ? `feed-immersive ${chromeVisible ? "" : "chrome-hidden"}`
+          : "feed-player"
+      }
+    >
+      <FeedToolbar
+        canvas={canvas}
+        fullscreen={fullscreen}
+        setFullscreen={setFullscreen}
+        fit={fit}
+        setFit={setFit}
+        stats={stats}
+        setStats={setStats}
+        renderer={surface}
+        setRenderer={selectRenderer}
+        detach={detach}
+        report={report}
+        recording={recording}
+      />
+      <div className={`video-viewport fit-${fit}`}>
         <canvas
           className="video-canvas"
+          key={surface}
           ref={canvas}
           aria-label="Remote display"
         />
       </div>
-      <ViewerInput
-        canvas={canvas}
-        host={host}
-        region={inputRegion}
-        report={report}
-      />
-      {metrics && (
+      <p className="feed-edge-note">
+        View only · use your normal screen edge to control the remote computer.
+        Video does not capture keyboard or pointer input.
+      </p>
+      {stats && metrics && (
         <p>
+          {canvas.current?.dataset.renderer || "Video"} ·{" "}
           {metrics.fps.toFixed(1)} presented fps ·{" "}
           {metrics.age?.toFixed(1) || "—"} ms median capture-to-canvas
           scheduling · p95 {metrics.p95?.toFixed(1) || "—"} ms · clock
@@ -233,12 +344,67 @@ function Viewer({ report, host }) {
           the webview chooses its implementation.
         </p>
       )}
-    </>
+    </div>
   );
 }
 
-export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
+export default function VideoPanel({
+  state,
+  act,
+  busy,
+  host,
+  setHost,
+  mode,
+  detached,
+  detach,
+  detachedWindow,
+}) {
+  const feedPreferences = readFeedPreferences();
   const [fps, setFps] = useState(60);
+  const [receiveFps, setReceiveFps] = useState(
+    feedPreferences.fps >= 1 && feedPreferences.fps <= 144
+      ? feedPreferences.fps
+      : 144,
+  );
+  const [receiveBitrate, setReceiveBitrate] = useState(
+    feedPreferences.bitrate >= 1 && feedPreferences.bitrate <= 500
+      ? feedPreferences.bitrate
+      : 100,
+  );
+  const [resolution, setResolution] = useState(
+    ["native", "3840x2160", "2560x1440", "1920x1080", "1280x720"].includes(
+      feedPreferences.resolution,
+    )
+      ? feedPreferences.resolution
+      : "native",
+  );
+  useEffect(() => {
+    try {
+      const previous = JSON.parse(
+        localStorage.getItem("precy-feed-preferences") || "{}",
+      );
+      localStorage.setItem(
+        "precy-feed-preferences",
+        JSON.stringify({
+          ...previous,
+          fps: receiveFps,
+          bitrate: receiveBitrate,
+          resolution,
+        }),
+      );
+    } catch {}
+  }, [receiveFps, receiveBitrate, resolution]);
+  const viewOptions = () => {
+    const [max_width, max_height] =
+      resolution === "native" ? [0, 0] : resolution.split("x").map(Number);
+    return {
+      host: host.trim(),
+      fps: receiveFps,
+      bitrate: receiveBitrate * 1000000,
+      max_width,
+      max_height,
+    };
+  };
   const [bitrate, setBitrate] = useState(60);
   const [virtualDisplay, setVirtualDisplay] = useState(false);
   const [displayId, setDisplayId] = useState("0");
@@ -267,7 +433,7 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
     "reconnecting",
   ].includes(video.view.state);
   return (
-    <section className="card">
+    <section className="card feed-panel">
       <h2>{mode === "view" ? "Video feed" : "Display streaming"}</h2>
       <p>
         Stream a real display or an optional virtual display. Both computers
@@ -299,6 +465,11 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
               portal may need a restart.
             </p>
           )}
+          <p>
+            Enabling sharing allows paired viewers to request lower stream
+            quality within these limits. Stop sharing revokes access
+            immediately; viewers cannot enable capture remotely.
+          </p>
           <div className="add-computer">
             {video.displays?.length > 0 && (
               <label>
@@ -319,7 +490,7 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
               </label>
             )}
             <label>
-              Target frame rate
+              Maximum allowed frame rate
               <input
                 type="number"
                 min="1"
@@ -330,7 +501,7 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
               />
             </label>
             <label>
-              Bitrate · Mbps
+              Maximum allowed bitrate · Mbps
               <input
                 type="number"
                 min="1"
@@ -408,6 +579,94 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
       )}
       {mode !== "share" && (
         <>
+          <div className="feed-options">
+            <h3>Remote stream settings</h3>
+            <div className="feed-presets">
+              <button
+                onClick={() => {
+                  setResolution("native");
+                  setReceiveFps(144);
+                  setReceiveBitrate(100);
+                }}
+              >
+                Native · fast LAN
+              </button>
+              <button
+                onClick={() => {
+                  setResolution("2560x1440");
+                  setReceiveFps(60);
+                  setReceiveBitrate(40);
+                }}
+              >
+                Balanced · 1440p
+              </button>
+              <button
+                onClick={() => {
+                  setResolution("1280x720");
+                  setReceiveFps(30);
+                  setReceiveBitrate(10);
+                }}
+              >
+                Light · 720p
+              </button>
+            </div>
+            <p>
+              The source must enable sharing first. Requests never exceed its
+              allowed frame rate and bitrate. Resolution limits preserve aspect
+              ratio and do not change the Mac’s desktop mode.
+            </p>
+            <label>
+              Stream resolution{" "}
+              <Dropdown
+                aria-label="Stream resolution"
+                value={resolution}
+                onChange={(event) => setResolution(event.target.value)}
+              >
+                <option value="native">Native resolution</option>
+                <option value="3840x2160">Fit within 3840 × 2160</option>
+                <option value="2560x1440">Fit within 2560 × 1440</option>
+                <option value="1920x1080">Fit within 1920 × 1080</option>
+                <option value="1280x720">Fit within 1280 × 720</option>
+              </Dropdown>
+            </label>
+            <label>
+              Requested fps{" "}
+              <input
+                aria-label="Requested stream fps"
+                type="number"
+                min="1"
+                max="144"
+                value={receiveFps}
+                onChange={(event) => setReceiveFps(Number(event.target.value))}
+              />
+            </label>
+            <label>
+              Requested Mbps{" "}
+              <input
+                aria-label="Requested stream Mbps"
+                type="number"
+                min="1"
+                max="500"
+                value={receiveBitrate}
+                onChange={(event) =>
+                  setReceiveBitrate(Number(event.target.value))
+                }
+              />
+            </label>
+            {viewing && (
+              <button
+                disabled={busy}
+                onClick={() => act("video_view", viewOptions())}
+              >
+                Apply stream settings
+              </button>
+            )}
+            <small>
+              Source-side scaling is available for macOS sources. Other sources
+              currently require Native resolution. Changes reconnect the
+              encrypted video stream; edge input stays connected.
+            </small>
+          </div>
           <div className="add-computer">
             <label>
               Remote computer address
@@ -423,9 +682,10 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
               disabled={busy || (!viewing && !host.trim())}
               onClick={() => {
                 setError("");
-                act(viewing ? "video_stop_view" : "video_view", {
-                  host: host.trim(),
-                });
+                act(
+                  viewing ? "video_stop_view" : "video_view",
+                  viewing ? {} : viewOptions(),
+                );
               }}
             >
               {viewing ? "Stop viewing" : "View display"}
@@ -433,6 +693,8 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
           </div>
           <p>
             {video.view.state} {video.view.message}
+            {video.view.width > 0 &&
+              ` · ${video.view.width} × ${video.view.height} · target ${video.view.target_fps || "source"} fps · ${video.view.received_mbps?.toFixed(1) || "—"} Mbps received`}
           </p>
           {video.view.last_error && (
             <p role="status">
@@ -444,7 +706,20 @@ export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
               {error || video.view.error}
             </p>
           )}
-          {viewing && <Viewer report={setError} host={host.trim()} />}
+          {viewing &&
+            (detached ? (
+              <p>
+                The video feed is open in its separate window. Close that window
+                to bring it back here.
+              </p>
+            ) : (
+              <Viewer
+                report={setError}
+                recording={video.recording}
+                detach={detach}
+                detachedWindow={detachedWindow}
+              />
+            ))}
         </>
       )}
       {mode !== "view" && (

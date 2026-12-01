@@ -29,6 +29,21 @@ Layout positions use logical desktop coordinates. Offsets determine the shared e
 
 **Watch a shared display:** On the sharing computer, open **Displays → Display streaming → Share display**. On Linux (or another viewer), open **Computers** and click **View display** on that computer’s card. You can also enter its address in **Video feed** and click **View display**. The viewer opens in the **Video feed** tab; **Stop viewing** ends video without stopping your input-sharing session. macOS sharing requires Screen Recording permission.
 
+### A workspace-sized video feed
+
+In **Video feed**, choose **Native · fast LAN**, **Balanced · 1440p**, or **Light · 720p**, then start viewing or **Apply stream settings**. You can also set frame rate and bitrate individually. The sharing computer explicitly enables capture and sets the maximum allowed rate/bitrate; viewers can lower quality but cannot remotely enable a stopped share. Source-side scaling currently works with macOS sources; Linux/Windows sources require Native resolution and report unsupported scaling requests.
+
+Resolution presets are bounding boxes: the Mac's 3872×2420 display becomes 1728×1080 inside a 1920×1080 limit. This changes the encoded stream, not the desktop's display mode. Settings are remembered locally.
+
+- **Fullscreen** fills the current window; Escape exits. Controls hide after inactivity and return when you move the pointer.
+- **Open separate fullscreen window** creates a dedicated feed window that can live on another Linux workspace. Close that window to return the feed to the main app. Closing the main app still stops all services.
+- **Renderer** defaults to compatible Canvas presentation. WebGL2 texture presentation is experimental and was slower on the tested Linux machine; compare the performance overlay before using it.
+- **Fit screen** scales presentation to the viewer; **1:1 pixels** preserves pixel size and lets you scroll to pan.
+- The feed is **view-only**. Use the normal screen edge and emergency return for keyboard/mouse control; video never grabs local input.
+- **Record video** saves the received H.264 stream in a timestamped MKV file without re-encoding. Choose stream resolution before recording to record that resolution. Recordings have no audio, stop on stream changes/disconnects, never overwrite an existing filename, and are bounded to 30 minutes / 4 GiB with an eight-frame disk queue. A slow/full disk reports an error rather than blocking the stream. Keep the video feed or detached window open while recording; background/minimized recording is not verified. Files are saved unencrypted on your chosen local disk; playback is linear without a seek index.
+
+This is native-capture H.264 video over the encrypted video channel, not a sequence of screenshots. Performance overlays show measured presentation rate and capture-to-canvas estimates; a requested 144 fps is not a measured result.
+
 ## Install from source
 
 Use a current stable Rust toolchain and Node.js 24 with npm. Native builds are defined for all three platforms in [GitHub Actions](.github/workflows/build.yml).
@@ -88,11 +103,13 @@ Use **Settings → Input permissions** to check or request access. Streaming has
 | Files | Encrypted Linux↔Mac transfers verified; live 128 MiB cancellation, unpublished partial, resume and remote SHA-256 passed |
 | Shortcuts | Modifier profiles, per-key overrides and collision-safe release tests; physical media-key tests remain |
 | Streaming | Mac→Linux 3872×2420 and Linux→Mac 1920×1200 decoding/presentation passed; native Windows backend implemented but not run on Windows hardware |
-| Viewer input | Focus-scoped encrypted control, bounded queue, retransmission and lease-expiry tests; live viewer test pending |
+| Viewer | View-only feed with independent edge input, fullscreen/detached-window integration checks, remote quality negotiation and native MKV recording; legacy focus-control engine operations remain available through local IPC |
 | Virtual displays | Mac provider creation and removal on Quit verified; Linux portal and Windows provider paths implemented, live verification pending |
 | Packaging | 0.2 installed on Linux/Mac; current native UI and lifecycle checks passed on both; Mac certificate signature verified; native Windows runtime remains unverified |
 
 Full-resolution 144 Hz is a target, bounded by capture, encoding, decoding, networking and display hardware. The available Mac display is currently 120 Hz. **No 144 Hz result or 1 ms video-latency claim is made.**
+
+Latest approximately 20-second Ethernet motion tests measured **15.6 presented fps / 104.5 ms median capture-to-canvas at 3872×2420**, and **33.8 fps / 28.8 ms at 1728×1080** using Canvas presentation. These are development measurements, not Parsec-class performance claims; further capture/decode/presentation work remains. [Full benchmark evidence](VERIFICATION.md#motion-benchmarks-and-limits).
 
 The viewer reports capture-to-canvas scheduling estimates separately from input RTT, including clock uncertainty. These exclude scanout and panel response. Static screens may produce fewer changed frames. Native backends report hardware encoding; requesting hardware decoding does not prove the webview selected it.
 

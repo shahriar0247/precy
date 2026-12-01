@@ -111,7 +111,7 @@ pub fn serve() -> io::Result<()> {
                                 "status","start","stop","set_role","permissions",
                                 "request_permissions","layout","set_layout","settings",
                                 "files","send_file","cancel_file","open_received_folder",
-                                "video_share","video_stop_share","video_view","video_stop_view",
+                                "video_share","video_stop_share","video_view","video_stop_view","video_record","video_stop_record",
                                 "virtual_display_create","virtual_display_remove",
                                 "viewer_control_start","viewer_control_stop",
                                 "screen_permissions","request_screen_permission"
@@ -123,6 +123,8 @@ pub fn serve() -> io::Result<()> {
                             "fps":{"type":"integer","minimum":1,"maximum":144},
                             "bitrate":{"type":"integer","minimum":1000000,"maximum":500000000},
                             "display":{"type":"integer","minimum":0},
+                            "max_width":{"type":"integer","minimum":0,"maximum":8192},
+                            "max_height":{"type":"integer","minimum":0,"maximum":8192},
                             "width":{"type":"integer","minimum":320,"maximum":8192},
                             "height":{"type":"integer","minimum":200,"maximum":8192},
                             "region":{"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"]},

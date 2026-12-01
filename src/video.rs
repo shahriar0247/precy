@@ -49,6 +49,48 @@ struct Share {
     bitrate: u32,
     display: u32,
 }
+/// Viewer requests are bounded by the source's explicit sharing grant.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ViewOptions {
+    #[serde(default)]
+    pub fps: u32,
+    #[serde(default)]
+    pub bitrate: u32,
+    #[serde(default)]
+    pub max_width: u32,
+    #[serde(default)]
+    pub max_height: u32,
+}
+impl ViewOptions {
+    pub fn validate(&self) -> Result<()> {
+        if self.fps > 144
+            || (self.bitrate != 0 && !(1_000_000..=500_000_000).contains(&self.bitrate))
+            || self.max_width > 8192
+            || self.max_height > 8192
+            || (self.max_width == 0) != (self.max_height == 0)
+            || (self.max_width != 0 && (self.max_width < 128 || self.max_height < 128))
+        {
+            return Err(
+                "Use 1–144 fps, 1–500 Mbps, and native resolution or dimensions 128–8192".into(),
+            );
+        }
+        Ok(())
+    }
+    fn limits(&self, source: &Share) -> (u32, u32) {
+        (
+            if self.fps == 0 {
+                source.fps
+            } else {
+                self.fps.min(source.fps)
+            },
+            if self.bitrate == 0 {
+                source.bitrate
+            } else {
+                self.bitrate.min(source.bitrate)
+            },
+        )
+    }
+}
 struct Job {
     stop: Arc<AtomicBool>,
     worker: thread::JoinHandle<()>,
@@ -129,7 +171,7 @@ impl Service {
         }
     }
     pub fn status(&self) -> Value {
-        json!({"displays":crate::capture::displays(),"capabilities":crate::capture::capabilities(),"capture_supported":cfg!(any(target_os="macos",target_os="linux",target_os="windows")),"capture_backend":if cfg!(target_os="macos"){"ScreenCaptureKit / VideoToolbox"}else if cfg!(target_os="linux"){"Desktop portal / PipeWire / GStreamer"}else if cfg!(target_os="windows"){"Windows Graphics Capture / D3D11 / Media Foundation"}else{"Native capture backend unavailable"},"share":self.sharing.lock().unwrap().clone(),"view":self.viewing.lock().unwrap().clone(),"error":self.error})
+        json!({"displays":crate::capture::displays(),"capabilities":crate::capture::capabilities(),"capture_supported":cfg!(any(target_os="macos",target_os="linux",target_os="windows")),"capture_backend":if cfg!(target_os="macos"){"ScreenCaptureKit / VideoToolbox"}else if cfg!(target_os="linux"){"Desktop portal / PipeWire / GStreamer"}else if cfg!(target_os="windows"){"Windows Graphics Capture / D3D11 / Media Foundation"}else{"Native capture backend unavailable"},"recording":crate::recording::snapshot(),"share":self.sharing.lock().unwrap().clone(),"view":self.viewing.lock().unwrap().clone(),"error":self.error})
     }
     pub fn share(&mut self, fps: u32, bitrate: u32, display: u32) -> Result<()> {
         if !cfg!(any(
@@ -164,7 +206,8 @@ impl Service {
         *self.share.lock().unwrap() = None;
         *self.sharing.lock().unwrap() = json!({"state":"stopped"});
     }
-    pub fn view(&mut self, host: String) -> Result<()> {
+    pub fn view_with_options(&mut self, host: String, options: ViewOptions) -> Result<()> {
+        options.validate()?;
         self.stop_view();
         if host.is_empty() || host.len() > 253 {
             return Err("Enter a valid computer address".into());
@@ -176,9 +219,10 @@ impl Service {
         let worker = thread::spawn(move || {
             let mut attempts = 0u64;
             while !stopping.load(Ordering::Acquire) {
-                match receive(&host, &key, &stopping, &status) {
+                match receive(&host, &key, &stopping, &status, &options) {
                     Ok(()) => break,
                     Err(error) => {
+                        crate::recording::stop();
                         if stopping.load(Ordering::Acquire) {
                             break;
                         }
@@ -204,7 +248,15 @@ impl Service {
         self.viewer = Some(Job { stop, worker });
         Ok(())
     }
+    pub fn view_active(&self) -> bool {
+        self.viewer.is_some()
+            && matches!(
+                self.viewing.lock().unwrap()["state"].as_str(),
+                Some("receiving" | "connecting" | "waiting" | "reconnecting")
+            )
+    }
     pub fn stop_view(&mut self) {
+        crate::recording::stop();
         self.viewer = None;
         frames().lock().unwrap().clear();
         *self.viewing.lock().unwrap() = json!({"state":"stopped"});
@@ -248,12 +300,35 @@ fn serve(
         )?;
         return Ok(());
     };
+    let options: ViewOptions = if request["options"].is_null() {
+        ViewOptions::default()
+    } else {
+        serde_json::from_value(request["options"].clone()).map_err(|error| error.to_string())?
+    };
+    options.validate()?;
+    #[cfg(not(target_os = "macos"))]
+    if options.max_width != 0 {
+        message(
+            stream,
+            &encryption,
+            json!({"error":"This source currently supports Native stream resolution only. Choose Native resolution."}),
+        )?;
+        return Ok(());
+    }
     message(
         stream,
         &encryption,
         json!({"ready":true,"received_us":received,"sent_us":now_us()}),
     )?;
-    let result = share_stream(stream, &encryption, &config, settings, status, stop);
+    let result = share_stream(
+        stream,
+        &encryption,
+        &config,
+        settings,
+        status,
+        stop,
+        &options,
+    );
     if let Err(error) = &result {
         let _ = message(stream, &encryption, json!({"error":error}));
     }
@@ -267,10 +342,25 @@ fn share_stream(
     settings: &Mutex<Option<Share>>,
     status: &Mutex<Value>,
     stop: &AtomicBool,
+    options: &ViewOptions,
 ) -> Result<()> {
     let _activity = crate::platform::latency_activity();
-    let capture = crate::capture::Capture::start(config.fps, config.bitrate, config.display)
-        .map_err(|error| format!("Capture unavailable: {error}"))?;
+    let (fps, bitrate) = options.limits(config);
+    #[cfg(target_os = "macos")]
+    let capture = crate::capture::Capture::start_scaled(
+        fps,
+        bitrate,
+        config.display,
+        options.max_width,
+        options.max_height,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let capture = if options.max_width != 0 {
+        Err("Source-side resolution scaling is currently supported on macOS. Choose native resolution for this source.".into())
+    } else {
+        crate::capture::Capture::start(fps, bitrate, config.display)
+    };
+    let capture = capture.map_err(|error| format!("Capture unavailable: {error}"))?;
     let started = Instant::now();
     let mut first = None;
     let mut count = 0u64;
@@ -316,6 +406,8 @@ fn share_stream(
                 }
             }
             metadata["input_region"] = input_region.clone();
+            metadata["target_fps"] = json!(fps);
+            metadata["target_bitrate"] = json!(bitrate);
             metadata["sequence"] = json!(count);
             metadata["length"] = json!(frame.bytes().len());
             message(stream, encryption, metadata.clone())?;
@@ -332,7 +424,7 @@ fn share_stream(
             }
             bytes += frame.bytes().len() as u64;
             let elapsed = began.elapsed().as_secs_f64().max(0.001);
-            let metrics = json!({"state":"sharing","width":metadata["width"],"height":metadata["height"],"hardware_encoder":accelerated.unwrap_or(false),"frames":count,"changed_frames_fps":count.saturating_sub(1) as f64/elapsed,"average_encode_ms":if timed_frames>0 {Some(encoded_us as f64/timed_frames as f64/1000.0)}else{None},"encoded_mbps":bytes as f64*8.0/elapsed/1e6,"requested_fps":config.fps});
+            let metrics = json!({"state":"sharing","width":metadata["width"],"height":metadata["height"],"hardware_encoder":accelerated.unwrap_or(false),"frames":count,"changed_frames_fps":count.saturating_sub(1) as f64/elapsed,"average_encode_ms":if timed_frames>0 {Some(encoded_us as f64/timed_frames as f64/1000.0)}else{None},"encoded_mbps":bytes as f64*8.0/elapsed/1e6,"requested_fps":fps,"bitrate":bitrate});
             *status.lock().unwrap() = metrics.clone();
             if performance_report.elapsed() >= Duration::from_secs(10) {
                 crate::diagnostics::event("video.performance", metrics);
@@ -358,11 +450,18 @@ fn share_stream(
     _settings: &Mutex<Option<Share>>,
     _status: &Mutex<Value>,
     _stop: &AtomicBool,
+    _options: &ViewOptions,
 ) -> Result<()> {
     Err("Native capture backend unavailable".into())
 }
 
-fn receive(host: &str, key: &str, stop: &AtomicBool, status: &Mutex<Value>) -> Result<()> {
+fn receive(
+    host: &str,
+    key: &str,
+    stop: &AtomicBool,
+    status: &Mutex<Value>,
+    options: &ViewOptions,
+) -> Result<()> {
     let address = match host.parse::<std::net::SocketAddr>() {
         Ok(address) => address,
         Err(_) => (host, PORT)
@@ -386,7 +485,7 @@ fn receive(host: &str, key: &str, stop: &AtomicBool, status: &Mutex<Value>) -> R
     message(
         &mut stream,
         &encryption,
-        json!({"challenge":challenge,"protocol":"precy-video-1"}),
+        json!({"challenge":challenge,"protocol":"precy-video-1","options":options}),
     )?;
     let encryption = session(key, challenge)?;
     let ready = read_message(&mut stream, &encryption)?;
@@ -409,10 +508,17 @@ fn receive(host: &str, key: &str, stop: &AtomicBool, status: &Mutex<Value>) -> R
     while !stop.load(Ordering::Acquire) {
         let mut metadata = read_message(&mut stream, &encryption)?;
         if metadata["waiting"] == true {
-            *status.lock().unwrap() = json!({"state":"waiting","message":"Waiting for screen recording permission or a changed frame"});
+            let mut state = status.lock().unwrap();
+            state["state"] = json!(if sequence > 0 { "receiving" } else { "waiting" });
+            state["message"] = json!(if sequence > 0 {
+                "Waiting for the next changed frame"
+            } else {
+                "Waiting for screen recording permission or a changed frame"
+            });
             continue;
         }
         if metadata["ended"] == true {
+            crate::recording::stop();
             *status.lock().unwrap() = json!({"state":"ended"});
             return Ok(());
         }
@@ -439,6 +545,7 @@ fn receive(host: &str, key: &str, stop: &AtomicBool, status: &Mutex<Value>) -> R
             }
             data.extend_from_slice(&chunk[12..]);
         }
+        crate::recording::frame(&data, &metadata);
         sequence = next;
         bytes += length;
         metadata["local_captured_us"] = metadata["captured_us"]
@@ -463,7 +570,7 @@ fn receive(host: &str, key: &str, stop: &AtomicBool, status: &Mutex<Value>) -> R
             drop(queue);
             thread::sleep(Duration::from_millis(5));
         }
-        *status.lock().unwrap() = json!({"state":"receiving","frames":sequence,"width":metadata["width"],"height":metadata["height"],"clock_uncertainty_ms":uncertainty as f64/1000.0,"received_mbps":bytes as f64*8.0/started.elapsed().as_secs_f64().max(0.001)/1e6});
+        *status.lock().unwrap() = json!({"state":"receiving","frames":sequence,"width":metadata["width"],"height":metadata["height"],"clock_uncertainty_ms":uncertainty as f64/1000.0,"target_fps":metadata["target_fps"],"target_bitrate":metadata["target_bitrate"],"received_mbps":bytes as f64*8.0/started.elapsed().as_secs_f64().max(0.001)/1e6});
     }
     Ok(())
 }
@@ -471,6 +578,39 @@ fn receive(host: &str, key: &str, stop: &AtomicBool, status: &Mutex<Value>) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn viewer_settings_cannot_exceed_the_source_grant() {
+        let source = Share {
+            fps: 60,
+            bitrate: 20_000_000,
+            display: 3,
+        };
+        let requested = ViewOptions {
+            fps: 144,
+            bitrate: 100_000_000,
+            max_width: 1920,
+            max_height: 1080,
+        };
+        requested.validate().unwrap();
+        assert_eq!(requested.limits(&source), (60, 20_000_000));
+        assert_eq!(ViewOptions::default().limits(&source), (60, 20_000_000));
+        for invalid in [
+            ViewOptions {
+                fps: 145,
+                ..Default::default()
+            },
+            ViewOptions {
+                max_width: 1920,
+                ..Default::default()
+            },
+            ViewOptions {
+                bitrate: 1,
+                ..Default::default()
+            },
+        ] {
+            assert!(invalid.validate().is_err());
+        }
+    }
     #[test]
     fn encrypted_video_reaches_binary_ipc_and_rejects_invalid_chunk_offsets() {
         for valid in [true, false] {
@@ -509,7 +649,13 @@ mod tests {
                 }
             });
             let status = Mutex::new(json!({}));
-            let result = receive(&address.to_string(), &key, &AtomicBool::new(false), &status);
+            let result = receive(
+                &address.to_string(),
+                &key,
+                &AtomicBool::new(false),
+                &status,
+                &ViewOptions::default(),
+            );
             sender.join().unwrap();
             if valid {
                 result.unwrap();

@@ -11,10 +11,12 @@ mod layout;
 #[cfg(target_os = "macos")]
 mod macos_mouse;
 mod platform;
+mod recording;
 mod remote_control;
 mod shortcuts;
 mod tray;
 mod video;
+mod video_mux;
 mod virtual_display;
 #[cfg(target_os = "linux")]
 mod wayland_inject;
@@ -944,12 +946,28 @@ impl App {
                     .video
                     .as_mut()
                     .ok_or("Video service unavailable".into())
-                    .and_then(|video| video.view(arguments["host"].as_str().unwrap_or("").into()))
-                {
+                    .and_then(|video| {
+                        let options = serde_json::from_value(arguments.clone())
+                            .map_err(|error| error.to_string())?;
+                        video.view_with_options(
+                            arguments["host"].as_str().unwrap_or("").into(),
+                            options,
+                        )
+                    }) {
                     Ok(()) => json!({"connecting":true}),
                     Err(error) => json!({"error":error}),
                 }
             }
+            "video_record" => {
+                if !self.video.as_ref().is_some_and(|video| video.view_active()) {
+                    return json!({"error":"Start viewing a display before recording"});
+                }
+                match crate::recording::start(arguments["path"].as_str().unwrap_or("")) {
+                    Ok(()) => json!({"recording":true}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            "video_stop_record" => crate::recording::stop(),
             "video_stop_view" => {
                 self.remote_control = None;
                 if let Some(video) = &mut self.video {

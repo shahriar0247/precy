@@ -293,6 +293,31 @@ Prepared stable-signing setup was opened in the Mac's Terminal so OS Keychain
 authorization can occur in a GUI session. Waiting for the user's result. No
 private signing key or password was added to the repository.
 
+## Host feed controls, fullscreen and recording checkpoint
+
+- [x] Authenticated per-viewer frame-rate/bitrate requests, bounded by the source's explicit sharing grant; macOS aspect-preserving source scaling.
+- [x] View-only feed, normal edge input remains independent; fullscreen and detachable fullscreen window, fit or 1:1 pixel presentation.
+- [x] Initial live integration: source 3872×2420; requested 1920×1080 bounding box rendered 1728×1080 at negotiated 30 fps; fullscreen activated; detached window presented frames; closing it preserved session state.
+- [x] Timestamped Matroska recording: native feed-check wrote 1,558,552 bytes, ffprobe identified H.264 1728×1080 at 30 fps with 1.666333-second duration, FFmpeg decoded with millisecond timebase and no decode errors. Private file mode 0600; temporary live recordings removed after validation. Raw H.264 was replaced because it lacked reliable container timing.
+- [x] Repeated integration with an active host: 1/1 client online, Wayland edge capture enabled; changing stream quality, fullscreen, recording, detached presentation and closing its window preserved the active input role/session. Linux native UI check and Mac installed native UI check passed. Engine tests: Linux 23/23, Mac 22/22; Windows engine cross-target check passed (runtime unverified).
+- [x] Final Linux/Mac packages installed; final Linux feed smoke check passed with an active host (Canvas renderer, native 3872×2420 playback, requested 1728×1080 / 30 fps, detached presentation, native fullscreen, 1,818,135-byte MKV decoded at 30 fps / 1.841333-second duration). Linux host and Mac client restored, with the Mac feed reopened. Publication is recorded by this checkpoint’s Git commit.
+
+Final smoke testing exposed a receiver-status regression: a no-change heartbeat discarded negotiated dimensions/rate fields on static screens. The receiver now retains those fields and distinguishes a started stream awaiting changes from initial capture startup. The smoke check waits for the negotiated status after reconnect before asserting it.
+
+Recording save-picker interaction, background/minimized recording behavior and broader physical acceptance remain for the later manual testing session. Keep the video feed (or its detached window) open while recording.
+
+### Motion benchmarks and limits
+
+Generated moving pattern, encrypted Ethernet Mac→Linux, source grant 144 fps / 100 Mbps, fullscreen presentation for approximately 20 seconds:
+
+| Source stream / renderer | Presented fps | Median capture-to-canvas | p95 |
+|---|---:|---:|---:|
+| 3872×2420 / Canvas 2D | 15.60 | 104.50 ms | 389.80 ms |
+| 3872×2420 / WebGL2 experimental | 9.19 | 208.95 ms | 902.40 ms |
+| 1728×1080 / Canvas 2D | 33.78 | 28.80 ms | 145.26 ms |
+
+These are scheduling estimates, not physical panel measurements. Available Mac display: 120 Hz. Linux display: 1920×1200 at 144.003 Hz. A native-source sample reported hardware encoding, 46.20 changed frames/s and 36.11 ms mean capture-to-encoded age; rendering/decoding and capture remain bottlenecks. WebGL was slower here and is an experimental opt-in; Canvas remains the default. This checkpoint does not achieve native 144 Hz or 1 ms video latency. Longer stress tests and deeper pipeline optimization are deferred at the user's request.
+
 ## Dedicated Video feed tab and Mac capture recovery
 
 Added a dedicated Video feed tab for viewing physical or virtual displays; Displays retains local sharing/layout/provider controls. Computer cards open the viewer tab, the connected route is preferred over discovery order, and the viewer prefills an available peer address. Native UI checks now navigate tabs by name where their indexes changed.
