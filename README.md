@@ -1,59 +1,178 @@
-# Precy
+<p align="center"><img src="assets/precy.svg" width="88" alt="Precy"></p>
+<h1 align="center">Precy</h1>
+<p align="center"><strong>One keyboard. One mouse. Your whole workspace.</strong></p>
+<p align="center">A local-network KVM for Linux, macOS and Windows.<br>Arrange your computers, cross an edge, and keep working.</p>
+<p align="center"><a href="https://github.com/shahriar0247/precy/actions/workflows/build.yml">Builds</a> · <a href="#get-started">Get started</a> · <a href="#feature-status">Feature status</a> · <a href="VERIFICATION.md">Verification evidence</a></p>
 
-Precy shares one keyboard and mouse across Linux, macOS, and Windows computers on a local network. Choose **Host** on the computer whose keyboard and mouse you want to use. Choose **Client** on each computer you want to control. Each computer keeps its own display.
+Use your laptop's keyboard on your Mac, move the pointer back to Linux, or send a file without uploading it to a cloud service. Precy brings computers, display layouts, files, permissions and diagnostics together in a React desktop interface backed by one Rust engine.
 
-## Set up your screens
+**0.2 development release:** real Linux/macOS input and encrypted file transfers have passed native tests. Display streaming has decoded and presented frames in both directions. Viewer control, expanded monitor mapping and optional virtual displays are newer and need more live coverage. This is a usable development build, not a claim that every requested feature is finished. The [verification log](VERIFICATION.md) records the evidence and remaining checks.
 
-1. Set the same 64-character **Pairing key** on the host and each client.
-2. Start each client. On the host, select a discovered computer or enter its hostname or IPv4 address and UDP port.
-3. Drag each client to the left, right, top, or bottom of the host monitor. It snaps to that edge on drop, even while the host is running. Its offset determines which part of the edge switches control and where the pointer enters the other screen.
-4. Start the host and move the pointer across a shared edge. Press **Escape five times quickly** to take control back. Losing the connection also returns control automatically.
+## Made for a shared desk
 
-Use **Computers** to start or stop your session, **Displays** on the host to add and arrange other computers, and **Settings** for pairing, input permissions, and incoming shortcut profiles. Save layout changes to apply them. The original Rust panel also supports zooming and panning.
+- **Move naturally.** Cross a shared screen edge. Keyboard, buttons, dragging and scrolling follow the pointer.
+- **Stay in control.** Press Escape five times quickly to return locally. Disconnect recovery releases held remote keys and buttons.
+- **Keep traffic private.** Authenticated encryption protects input, files and video. No account or relay server is required.
+- **Move files directly.** Both computers show progress, cancellation and completed transfers. Interrupted copies can resume and are verified before publication.
+- **Make shortcuts yours.** Choose native, Alt/Command or Alt/Control profiles and individual key overrides, including media keys.
+- **Inspect the real app.** Authenticated local MCP changes the running engine rather than a disconnected simulation.
 
-## Build and run
+## Get started
 
-The React/Vite desktop interface runs in Tauri and controls the native Rust engine over an authenticated local connection. Run `sh scripts/install-desktop.sh` on Linux or macOS to install it. Node.js, npm and the Rust toolchain are required to build. Linux also needs WebKitGTK 4.1 development libraries.
+1. Install Precy on each computer. In **Settings**, set the same 64-character hexadecimal pairing key on both. Reveal or generate it locally and share it only with trusted peers.
+2. Check input permissions and grant the requested OS access.
+3. Choose **Client** on the computer you want to control and start its session.
+4. Choose **Host** on the computer whose keyboard and mouse you want to use. Add a discovered computer or IPv4 address in **Displays**.
+5. Drag its screen beside your local screen, **Save layout**, and start the host. Cross their shared edge to switch control.
 
-The desktop launcher starts its engine automatically. Closing the desktop window or choosing Quit closes the engine and its sessions. `precy-engine --mcp` exposes control of that running engine. The original Rust panel remains available when launching the engine directly without `--backend`.
+Layout positions use logical desktop coordinates. Offsets determine the shared edge and entry point. Escape five times quickly provides an emergency return. Closing the desktop window or choosing Quit ends its sessions and background services; the Rust engine runs inside the desktop process.
 
-Run `cargo build --locked --release`. On Linux, the X11 backend needs the X11, XInput, XRecord/Xtst, and libevdev development libraries. On macOS, run `scripts/install-macos.sh` to build and install the app in `~/Applications`.
+## Install from source
 
-On Linux, run `sh scripts/install-linux.sh` to install the binary and application launcher locally. The tray menu is available on macOS, Windows, and Linux desktops that support StatusNotifierItem. Closing the window or choosing **Quit Precy** stops the session and closes Precy.
+Use a current stable Rust toolchain and Node.js 24 with npm. Native builds are defined for all three platforms in [GitHub Actions](.github/workflows/build.yml).
 
-- `precy` opens the role chooser.
-- `precy --client` starts the client and advertises it via mDNS. Use `--port PORT` to override the default UDP port of 42427.
-- `precy --host` starts the host with its saved layout.
-- `precy --probe HOST [--port PORT]` checks for an authenticated response from an idle client without sending input.
+**Linux / macOS**
 
-## Input permissions
+```sh
+git clone https://github.com/shahriar0247/precy.git
+cd precy
+sh scripts/install-desktop.sh
+```
 
-On macOS, grant permission in **System Settings → Privacy & Security → Accessibility** and **Input Monitoring**. The **Input permissions** button can prompt again. If macOS requires a restart after granting Input Monitoring, quit and reopen Precy. The macOS client exchanges Option and Command for incoming modifier keys.
+Linux installs into `~/.local/bin` with a launcher and icon. macOS installs `~/Applications/Precy.app`. Source-built Mac apps are ad-hoc signed; OS permission grants may need confirmation after updates.
 
-On GNOME or KDE Wayland, start the host and grant the desktop portal’s input-capture permission. Wayland clients use the remote-desktop input portal. Under Xorg, the host needs access to the session display, input devices, and `/dev/uinput`. The Windows desktop backend uses native input hooks.
+For repeatable Mac updates, run `sh scripts/setup-macos-signing.sh` once in the Mac's local Terminal, approve its Keychain/code-signing prompts, then reinstall. The private key stays in your login Keychain; future installs reuse the saved identity. Re-grant permissions once after switching from ad-hoc signing. Settings also exposes this setup when the installed build is ad-hoc signed. An existing signing identity can be selected with `PRECY_SIGN_IDENTITY`.
 
-## Diagnostics and MCP
+If Keychain signing is denied over SSH, open `scripts/install-macos-desktop.command` in Terminal on the Mac. This installs the same build using the local signing identity and keeps authorization on that computer.
 
-Precy writes rotating JSON Lines diagnostics alongside `config.json`. The log contains session, crash-location, connection, and input-permission events. It excludes pairing keys, keystrokes, and user content.
+Ubuntu build dependencies:
 
-Register `precy-engine --mcp` as a local stdio MCP server on either machine (on Mac, `~/Applications/Precy.app/Contents/MacOS/precy-engine`). `app_control` talks to the running engine through authenticated localhost IPC. It supports status, start/stop, roles, permissions and permission requests, layout edits, settings, files, sending and cancellation. The endpoint token is stored in a private control file and is never a pairing key. `recent_events`, `saved_layout`, and `input_permissions` remain available while the desktop is closed; the latter checks the MCP process. Use `app_control` permissions to inspect the running app's grants.
+```sh
+sudo apt-get install build-essential pkg-config libwebkit2gtk-4.1-dev \
+  libgtk-3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxi-dev \
+  libevdev-dev libudev-dev libgbm-dev libgstreamer1.0-dev \
+  libgstreamer-plugins-base1.0-dev
+```
 
-`benchmark_link` measures authenticated UDP Hello/Ready RTT to an idle client. It excludes injection and video and does not touch desktop input. Stop the host before running it.
+Linux streaming also needs GStreamer PipeWire, H.264 parsing and an encoder plugin: VA-API, NVIDIA or x264. Missing plugins produce a capture error. Portal capabilities depend on your compositor.
 
-`check_loopback` runs the actual encrypted client receiver on temporary loopback sockets and verifies authentication, duplicate suppression, timeout recovery, and socket release. It uses a fake input sink and does not need a display or inject any input.
+**Windows**, in PowerShell with Rust, Node.js, Visual Studio C++ build tools and WebView2:
 
-## Incoming shortcuts
+```powershell
+git clone https://github.com/shahriar0247/precy.git
+cd precy
+powershell -ExecutionPolicy Bypass -File scripts/install-windows.ps1
+```
 
-On the client, stop the session to change the **Shortcut profile** in Settings, then start it again. **Automatic** swaps Alt and Command on macOS and preserves the sent modifiers elsewhere. Choose **Swap Alt and Control** to use Alt+C, Alt+V, Alt+T, Alt+Shift+T, or Alt+P in applications that expect Control shortcuts. These profiles swap complete modifier keys, including both key-down and key-up. Individual key overrides take priority and track held targets to avoid premature releases when two source keys map to one target. Individual chord overrides are not available yet.
+Installs under `%LOCALAPPDATA%\Programs\Precy` with a Start menu shortcut. Current development changes still need native Windows runtime verification.
 
-## Transport
+## Permissions you can see
 
-The host targets one UDP datagram per connected client per millisecond, including when idle. XChaCha20-Poly1305 authenticates and encrypts the datagrams using the shared pairing key. Pointer positions are sent as snapshots. Key, button, and scroll transitions are sent in order and repeated until acknowledged. The client releases held inputs after a lost connection. Actual packet timing depends on the OS scheduler and network. Discovery advertises only the client name, port, and display dimensions.
+| Platform | Access |
+|---|---|
+| macOS | Accessibility and Input Monitoring for input; Local Network for peers; Screen & System Audio Recording for sharing |
+| Linux Wayland | Input Capture portal on the host, Remote Desktop portal on the client, ScreenCast portal for streaming |
+| Linux Xorg | Session display, input devices and `/dev/uinput` for native capture |
+| Windows | Native hooks/injection and Graphics Capture availability, subject to desktop and administrator policies |
 
-The editor models one host screen and one screen per remote client. Each computer displays its own desktop locally. Screen streaming and virtual displays remain under development.
+Use **Settings → Input permissions** to check or request access. Streaming has a separate Mac Screen Recording control. If macOS requests Quit & Reopen after a grant, reopen Precy. Wayland grants belong to portal sessions and end when those sessions close.
 
-## Files
+## Feature status
 
-Use the desktop Files page to send a local file to another running Precy app. Drop the file onto the window or enter its full path and the receiving computer's address. Both apps must use the same pairing key. Transfers use a separate TCP connection on port 42428, with XChaCha20-Poly1305 encryption and a fresh HKDF-derived key for each session.
+| Area | Implementation and evidence |
+|---|---|
+| Input | Encrypted, acknowledged transitions; recovery tests; native Mac input fixture and Linux portal click/drag/scroll/Shift-click/key-release fixture passed |
+| Desktop | React/Vite in Tauri; Linux/Mac navigation, layout, dropdown contrast and lifecycle checks passed on earlier builds |
+| Files | Encrypted Linux↔Mac transfers verified; live 128 MiB cancellation, unpublished partial, resume and remote SHA-256 passed |
+| Shortcuts | Modifier profiles, per-key overrides and collision-safe release tests; physical media-key tests remain |
+| Streaming | Mac→Linux 3872×2420 and Linux→Mac 1920×1200 decoding/presentation passed; native Windows backend implemented but not run on Windows hardware |
+| Viewer input | Focus-scoped encrypted control, bounded queue, retransmission and lease-expiry tests; live viewer test pending |
+| Virtual displays | Mac provider creation and removal on Quit verified; Linux portal and Windows provider paths implemented, live verification pending |
+| Packaging | 0.2 installed on Linux/Mac; current native UI and lifecycle checks passed on both; Mac certificate signature verified; native Windows runtime remains unverified |
 
-Received files are saved in Downloads/Precy. Files up to 1 GiB are supported. Existing different files are never overwritten. Retry an interrupted transfer with the same source file to resume its partial copy. A file becomes visible under its final name only after SHA-256 verification. Transfer progress and completion appear on both apps while they are open.
+Full-resolution 144 Hz is a target, bounded by capture, encoding, decoding, networking and display hardware. The available Mac display is currently 120 Hz. **No 144 Hz result or 1 ms video-latency claim is made.**
+
+The viewer reports capture-to-canvas scheduling estimates separately from input RTT, including clock uncertainty. These exclude scanout and panel response. Static screens may produce fewer changed frames. Native backends report hardware encoding; requesting hardware decoding does not prove the webview selected it.
+
+The first 20-second 3872×2420 generated-pattern baseline presented **30.23 fps**, with **124.65 ms median** capture-to-canvas scheduling and ±0.23 ms clock uncertainty. A 144 fps request did not achieve 144 fps. Later low-latency encoder and viewport rendering changes still need a comparable benchmark. Linux's native input test measured **1.17 ms median acknowledgment RTT** across 11 generated transitions, including injection calls; it is a different measurement from video latency.
+
+### Files
+
+Choose a receiver, then select a file, drop it onto the app, or use **Paste copied files** after copying files in your file manager. Clipboard reads occur only on explicit paste. Use the picker if the desktop denies clipboard access. New picker/paste workflows await live regression.
+
+Received files go to `Downloads/Precy`, with a 1 GiB limit per regular file. Existing different files are never overwritten. Retry the same source to resume a partial copy. The final filename appears only after SHA-256 verification.
+
+### Virtual displays
+
+Linux requires compositor support for the ScreenCast portal's VIRTUAL source. An unsupported request reports that limitation. Closing the owned portal session removes its monitor.
+
+Mac integration uses [BetterDisplay's CLI](https://betterdisplay.pro/guide/integration/cli-reference/); install BetterDisplay and enable CLI integration. Its licensing and mode limits apply. Windows requires the [virtual-display-rs driver and CLI](https://github.com/MolotovCherry/virtual-display-rs), installed with administrator access. Precy tracks its own display identity and journals cleanup for restart.
+
+Mac's tested preset uses logical dimensions: 1920×1080 can have a 3840×2160 HiDPI backing surface. Forced non-HiDPI mode selection was rejected by the tested provider and is not enabled in this release. Mac creation/removal has live evidence; Linux/Windows provider workflows remain unverified.
+
+## Privacy and diagnostics
+
+Input uses UDP 42427, files TCP 42428, and video TCP 42429. Discovery advertises computer name, port and display dimensions. Allow these ports on your trusted LAN; do not expose them to the public Internet.
+
+XChaCha20-Poly1305 authenticates and encrypts traffic. Files and video use fresh, domain-separated HKDF session keys. Anyone with your pairing key is trusted to connect; protect and rotate it. Pairing uses a shared key rather than identity certificates.
+
+Rotating JSON Lines diagnostics live alongside `config.json`: a 2 MiB current log and one previous file. They record lifecycle, permissions, connections, failures and bounded performance metadata. They exclude pairing secrets, typed input, clipboard contents and file contents. Crash records include location and a bounded backtrace without the panic payload.
+
+## MCP and command line
+
+Register `precy-engine --mcp` as a local stdio server. On Mac use `~/Applications/Precy.app/Contents/MacOS/precy-engine`; on Windows use the installed `precy-engine.exe`.
+
+`app_control` inspects and changes the running app: sessions, roles, permissions, layouts, settings, files, streaming and virtual displays. Its private localhost token is separate from the pairing key. Standalone `input_permissions` checks the MCP process; use `app_control` to inspect running-app grants.
+
+- `recent_events`: bounded, content-free diagnostics.
+- `check_loopback`: encrypted receiver/recovery tests with a fake input sink.
+- `benchmark_link`: authenticated UDP response RTT to an idle client, excluding injection and video. Stop the host first.
+- `precy-engine --probe HOST`: authenticated idle-client check.
+- `precy-engine --host` / `--client`: original Rust panel with that role; `--port PORT` overrides the input port.
+
+## Development and verification
+
+```sh
+cargo test --locked
+npm ci --prefix desktop
+npm run build --prefix desktop
+cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
+```
+
+`precy-desktop --ui-check` exercises normal UI workflows against the real engine and closes afterward. Scripts under `scripts/check-*.py` check control, transfers and the dedicated Mac input fixture. Input fixtures generate input; run them only in an announced test session.
+
+[VERIFICATION.md](VERIFICATION.md) distinguishes implementation, testing, deployment and physical verification. Human recovery, permission revocation, sleep/wake, hotplug, streaming performance and real Windows operation remain explicit checks. A successful build does not replace them.
+
+Contributions should include a reproducible user workflow, meaningful tests and platform limitations. Never attach pairing keys, clipboard data or private files to issues.
+
+## What is left
+
+- Human physical-input recovery and edge-crossing tests in both roles, plus permission denial/revocation, sleep/wake and long repeated-session runs.
+- A real Windows machine for hooks, injection, capture, tray and installer testing. Cross-compilation and an earlier native CI build do not prove those workflows.
+- Live viewer-control and expanded monitor-mapping tests, including negative coordinates, changing displays and virtual-monitor control.
+- Physical volume, brightness, playback and function-key checks across operating systems.
+- Native file-picker/clipboard-paste workflow checks; more interrupted-transfer cases.
+- Linux/Windows virtual-display creation, removal and crash recovery; selectable pixel-exact Mac modes.
+- A controlled benchmark of the newer video pipeline and broader permission-preservation checks. Accessibility remained granted across the tested certificate-signed Mac update; Screen Recording still needs a grant on the current installation.
+
+These remain open; they are not hidden behind a completed checkbox.
+
+## Where Precy goes next
+
+### Everyday reliability
+
+Make connecting feel routine: a clearer first-run pairing flow, trusted-computer identity, permission guidance, connection health and a repeatable two-machine test suite. Build a regression lab around disconnects, lost packets, screen changes and sleep/wake, then validate the same workflows on Windows hardware.
+
+### Faster remote displays
+
+Profile capture, encoding, transport, decoding and presentation separately. Reduce copies and queues, compare hardware paths with a native GPU viewer where the webview limits throughput, and adapt quality to the network. Pursue full-resolution 144 Hz on hardware that can actually capture and present it, backed by measurements rather than a frame-rate setting.
+
+### One workspace across machines
+
+Grow the display canvas into a complete monitor workspace with dependable virtual-display lifecycle management. Expand Files into a transfer queue with folder support and better recovery. Explore opt-in encrypted clipboard sharing, easier pairing and a content-free diagnostic export that makes bugs reproducible without exposing what you type or copy.
+
+This is product direction, not a promise that these features already exist or a dated delivery schedule.
+
+## License
+
+[MIT](LICENSE) — use, modify and share Precy with attribution. Third-party dependencies retain their own licenses; optional virtual-display providers have separate terms.

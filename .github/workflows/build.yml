@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,9 +24,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxi-dev libevdev-dev libudev-dev libgbm-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxi-dev libevdev-dev libudev-dev libgbm-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - run: cargo test --locked
       - run: npm ci --prefix desktop
+      - run: npm test --prefix desktop
       - run: npm run build --prefix desktop
       - run: cargo build --locked --release
       - run: cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml

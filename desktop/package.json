@@ -1,15 +1,18 @@
 {
   "name": "precy-desktop",
   "private": true,
+  "license": "MIT",
   "version": "0.2.0",
   "type": "module",
   "scripts": {
+    "test": "node --test src/*.test.js",
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "desktop": "tauri dev",
     "package": "tauri build"
   },
   "dependencies": {
+    "@radix-ui/react-select": "^2.4.1",
     "@tauri-apps/api": "^2",
     "react": "^19",
     "react-dom": "^19"
@@ -17,6 +20,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2",
     "@vitejs/plugin-react": "^5",
+    "prettier": "^3.10.1",
     "vite": "^7"
   }
 }

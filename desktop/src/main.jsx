@@ -2,10 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import Dropdown from "./Dropdown";
+import VideoPanel from "./VideoPanel";
 import "./style.css";
 
 const control = (command, arguments_ = {}) =>
   invoke("control", { command, arguments: arguments_ });
+
 const mediaCodes = {
   VolumeUp: 65536,
   VolumeDown: 65537,
@@ -181,6 +184,7 @@ function App() {
   const [role, setRole] = useState("host");
   const [newName, setNewName] = useState("");
   const [pairing, setPairing] = useState("");
+  const [revealedKey, setRevealedKey] = useState("");
   const [transfers, setTransfers] = useState([]);
   const [received, setReceived] = useState([]);
   const [filesError, setFilesError] = useState("");
@@ -188,6 +192,25 @@ function App() {
   const [fileHost, setFileHost] = useState("");
   const [fromKey, setFromKey] = useState("KeyC");
   const [toKey, setToKey] = useState("KeyV");
+  const videoWasActive = useRef({ view: false, share: false });
+  useEffect(() => {
+    const view = [
+      "connecting",
+      "waiting",
+      "receiving",
+      "reconnecting",
+    ].includes(state?.video?.view?.state);
+    const share = ["waiting", "sharing"].includes(state?.video?.share?.state);
+    if (
+      (view && !videoWasActive.current.view) ||
+      (share && !videoWasActive.current.share)
+    )
+      setPage("Displays");
+    videoWasActive.current = { view, share };
+  }, [state?.video?.view?.state, state?.video?.share?.state]);
+  useEffect(() => {
+    if (page !== "Settings") setRevealedKey("");
+  }, [page]);
   useEffect(() => {
     let unlisten;
     let disposed = false;
@@ -253,6 +276,37 @@ function App() {
       setBusy(false);
     }
   }
+  async function pasteFiles() {
+    if (!fileHost.trim()) {
+      setError("Enter the receiving computer address before pasting files.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const paths = await invoke("pasted_files");
+      if (!paths.length)
+        throw Error("The clipboard does not contain copied files.");
+      for (const path of paths)
+        await control("send_file", { host: fileHost.trim(), path });
+      await refresh();
+    } catch (error) {
+      setError(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (page !== "Files") return;
+    function paste(event) {
+      if (event.target.closest?.("input, textarea, [contenteditable=true]"))
+        return;
+      event.preventDefault();
+      if (!busy) pasteFiles();
+    }
+    document.addEventListener("paste", paste);
+    return () => document.removeEventListener("paste", paste);
+  }, [page, fileHost, busy]);
   function edit(index, field, value) {
     setDirty(true);
     setDraft(
@@ -295,7 +349,9 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <span className={state ? "dot good" : "dot"} />
-          {state ? "Engine available" : "Connecting to engine"}
+          {state
+            ? `Engine ${state.version || ""} available`
+            : "Connecting to engine"}
         </div>
       </aside>
       <main>
@@ -306,7 +362,12 @@ function App() {
           </div>
           <div className="session-label">
             <span className={running ? "dot good" : "dot"} />
-            {running ? "Session running" : "Session stopped"}
+            {running ? "Input session running" : "Input session stopped"}
+            {["waiting", "sharing"].includes(state?.video?.share?.state) && (
+              <button onClick={() => act("video_stop_share")}>
+                Stop display sharing
+              </button>
+            )}
           </div>
         </header>
         {error && (
@@ -315,6 +376,11 @@ function App() {
             <button onClick={() => setError("")} aria-label="Dismiss error">
               ×
             </button>
+          </div>
+        )}
+        {state?.notice && (
+          <div role="alert" className="error">
+            {state.notice}
           </div>
         )}
         {!state && (
@@ -342,14 +408,14 @@ function App() {
               </div>
               <div className="session-actions">
                 {!running && (
-                  <select
+                  <Dropdown
                     aria-label="Computer role"
                     value={role}
                     onChange={(e) => setRole(e.target.value)}
                   >
                     <option value="host">Host · share input</option>
                     <option value="client">Client · receive input</option>
-                  </select>
+                  </Dropdown>
                 )}
                 <button
                   className="primary"
@@ -406,6 +472,51 @@ function App() {
                   Add a computer
                 </button>
               </section>
+            )}
+            {state.discovered?.length > 0 && (
+              <>
+                <div className="section-heading">
+                  <h2>Nearby computers</h2>
+                </div>
+                <div className="computer-grid">
+                  {state.discovered.map((peer) => (
+                    <section className="card" key={peer.hostname}>
+                      <h3>{peer.hostname.replace(/\.$/, "")}</h3>
+                      <p>
+                        {peer.width} × {peer.height} ·{" "}
+                        {peer.addresses.join(", ")} · UDP {peer.port}
+                      </p>
+                      <button
+                        disabled={
+                          busy ||
+                          state.screens.some(
+                            (screen) =>
+                              screen.name === peer.hostname &&
+                              screen.port === peer.port,
+                          )
+                        }
+                        onClick={() => {
+                          setDraft([
+                            ...(dirty ? draft : state.screens),
+                            {
+                              name: peer.hostname,
+                              port: peer.port,
+                              x: state.local_display.w,
+                              y: 0,
+                              w: peer.width,
+                              h: peer.height,
+                            },
+                          ]);
+                          setDirty(true);
+                          setPage("Displays");
+                        }}
+                      >
+                        Add to layout
+                      </button>
+                    </section>
+                  ))}
+                </div>
+              </>
             )}
           </>
         )}
@@ -486,7 +597,7 @@ function App() {
                     {
                       name: newName.trim(),
                       port: 42427,
-                      x: 1920,
+                      x: state.local_display?.w || 1920,
                       y: 0,
                       w: 1920,
                       h: 1080,
@@ -499,10 +610,11 @@ function App() {
                 Add computer
               </button>
             </section>
+            <VideoPanel state={state} act={act} busy={busy} />
           </>
         )}
         {state && page === "Files" && (
-          <>
+          <div>
             <section className="card">
               <h2>Send a file</h2>
               <p>
@@ -539,6 +651,22 @@ function App() {
                 >
                   Send file
                 </button>
+                <button
+                  disabled={busy}
+                  onClick={async () => {
+                    try {
+                      const path = await invoke("pick_file");
+                      if (path) setFilePath(path);
+                    } catch (error) {
+                      setError(String(error));
+                    }
+                  }}
+                >
+                  Choose file…
+                </button>
+                <button disabled={busy} onClick={pasteFiles}>
+                  Paste copied files
+                </button>
               </div>
               {(state.file_service_error || filesError) && (
                 <p role="alert">{state.file_service_error || filesError}</p>
@@ -572,7 +700,9 @@ function App() {
                       {file.state}
                     </p>
                   </div>
-                  {file.state === "transferring" && (
+                  {["preparing", "transferring", "verifying"].includes(
+                    file.state,
+                  ) && (
                     <button onClick={() => act("cancel_file", { id: file.id })}>
                       Cancel
                     </button>
@@ -590,7 +720,7 @@ function App() {
                 {file.error && <p role="alert">{file.error}</p>}
               </section>
             ))}
-          </>
+          </div>
         )}
         {state && page === "Settings" && (
           <>
@@ -598,16 +728,48 @@ function App() {
               <div>
                 <h2>Input permissions</h2>
                 <p>{state.permissions}</p>
+                {state.signing_adhoc === true && (
+                  <p role="alert">
+                    This Mac build is ad-hoc signed. Updates can invalidate
+                    permission grants. Set up a reusable local signing identity
+                    before reinstalling.
+                  </p>
+                )}
+                {state.wayland && (
+                  <p>
+                    Wayland access lasts for a running session. Requesting it
+                    starts the role selected in Computers.
+                  </p>
+                )}
               </div>
               <div className="button-row">
+                {state.signing_adhoc === true && (
+                  <button
+                    onClick={async () => {
+                      try {
+                        await invoke("setup_signing");
+                      } catch (error) {
+                        setError(String(error));
+                      }
+                    }}
+                  >
+                    Set up stable local signing
+                  </button>
+                )}
                 <button disabled={busy} onClick={() => act("permissions")}>
                   Check access
                 </button>
                 <button
                   disabled={busy}
-                  onClick={() => act("request_permissions")}
+                  onClick={() =>
+                    state.wayland && !running
+                      ? act("start", { role })
+                      : act("request_permissions")
+                  }
                 >
-                  Request access
+                  {state.wayland && !running
+                    ? `Start ${role} and request access`
+                    : "Request access"}
                 </button>
               </div>
             </section>
@@ -618,7 +780,7 @@ function App() {
                   Stop the session to change the receiving keyboard profile.
                 </p>
               </div>
-              <select
+              <Dropdown
                 disabled={busy || running}
                 aria-label="Shortcut profile"
                 value={state.shortcuts}
@@ -630,7 +792,7 @@ function App() {
                   Swap Alt and Command / Super
                 </option>
                 <option value="alt_control">Swap Alt and Control</option>
-              </select>
+              </Dropdown>
             </section>
             <section className="card">
               <h2>Individual key overrides</h2>
@@ -658,7 +820,7 @@ function App() {
                 </div>
               ))}
               <div className="button-row">
-                <select
+                <Dropdown
                   aria-label="Source key"
                   disabled={busy || running}
                   value={fromKey}
@@ -667,9 +829,9 @@ function App() {
                   {keyNames.map((key) => (
                     <option key={key}>{key}</option>
                   ))}
-                </select>
+                </Dropdown>
                 <span>→</span>
-                <select
+                <Dropdown
                   aria-label="Target key"
                   disabled={busy || running}
                   value={toKey}
@@ -678,7 +840,7 @@ function App() {
                   {keyNames.map((key) => (
                     <option key={key}>{key}</option>
                   ))}
-                </select>
+                </Dropdown>
                 <button
                   disabled={
                     busy ||
@@ -702,6 +864,47 @@ function App() {
             </section>
             <section className="card">
               <h2>Pairing key</h2>
+              <div className="button-row">
+                <button
+                  onClick={async () => {
+                    if (revealedKey) {
+                      setRevealedKey("");
+                      return;
+                    }
+                    try {
+                      setRevealedKey((await control("pairing_key")).key);
+                    } catch (error) {
+                      setError(String(error));
+                    }
+                  }}
+                >
+                  {revealedKey ? "Hide key" : "Reveal current key"}
+                </button>
+                <button
+                  disabled={busy || running}
+                  onClick={() =>
+                    setPairing(
+                      [...crypto.getRandomValues(new Uint8Array(32))]
+                        .map((byte) => byte.toString(16).padStart(2, "0"))
+                        .join(""),
+                    )
+                  }
+                >
+                  Generate a new key
+                </button>
+              </div>
+              {revealedKey && (
+                <label className="pairing-reveal">
+                  Current pairing key · select and copy to your other computer
+                  <input
+                    readOnly
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={revealedKey}
+                    onFocus={(event) => event.target.select()}
+                  />
+                </label>
+              )}
               <p>
                 Enter the same 64-character key on both computers. Stop the
                 session before replacing it.
@@ -722,6 +925,7 @@ function App() {
                   onClick={async () => {
                     await act("settings", { key: pairing });
                     setPairing("");
+                    setRevealedKey("");
                   }}
                 >
                   Save key

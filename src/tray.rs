@@ -113,11 +113,13 @@ impl Tray {
             .with_menu(Box::new(menu))
             .with_icon(Icon::from_rgba(RGBA.to_vec(), SIZE, SIZE)?)
             .build()?;
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| match event.id().0.as_str() {
-            "show" => actions.request(false),
-            "quit" => actions.request(true),
-            _ => {}
-        }));
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            match event.id().0.as_str() {
+                "show" => actions.request(false),
+                "quit" => actions.request(true),
+                _ => {}
+            }
+        })));
         Ok(Self { _icon: icon })
     }
 }

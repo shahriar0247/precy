@@ -18,21 +18,41 @@ use std::{
     time::Duration,
 };
 
+static PERMISSION: Mutex<String> = Mutex::new(String::new());
+pub(super) fn permission_status() -> String {
+    let status = PERMISSION.lock().unwrap().clone();
+    if status.is_empty() {
+        "not requested".into()
+    } else {
+        status
+    }
+}
 pub(super) fn capture(
     host: Arc<Mutex<Host>>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(run(host, stop))
+    *PERMISSION.lock().unwrap() = "permission requested".into();
+    let result: Result<(), Box<dyn std::error::Error>> =
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
+            .and_then(|runtime| runtime.block_on(run(host, stop)));
+    *PERMISSION.lock().unwrap() = match &result {
+        Ok(()) => "session closed".into(),
+        Err(error) => format!("unavailable: {error}"),
+    };
+    result
 }
 
 async fn run(
     host: Arc<Mutex<Host>>,
     stop: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let portal = InputCapture::new().await?;
+    // A portal connection must not outlive the Tokio runtime driving it.
+    // ashpd's global connection cache is unsuitable for restartable workers.
+    let connection = tokio::select! {result=ashpd::zbus::Connection::session()=>result?,_=stopped(&stop)=>return Ok(())};
+    let portal = tokio::select! {result=InputCapture::with_connection(connection)=>result?,_=stopped(&stop)=>return Ok(())};
     let options = CreateSessionOptions::default()
         .set_capabilities(Capabilities::KEYBOARD | Capabilities::POINTER);
     let (session, _) = tokio::select! {
@@ -82,6 +102,7 @@ async fn run(
         let mut deactivations = std::pin::pin!(portal.receive_deactivated().await?);
         let mut disabled = std::pin::pin!(portal.receive_disabled().await?);
         portal.enable(&session, Default::default()).await?;
+        *PERMISSION.lock().unwrap() = "granted; edge capture enabled".into();
         crate::diagnostics::event("capture.enabled", serde_json::json!({"backend": "wayland"}));
         eprintln!("Precy: Wayland input capture enabled");
         let mut activation = None;

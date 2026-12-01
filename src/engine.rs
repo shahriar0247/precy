@@ -19,6 +19,10 @@ use std::{
 };
 
 pub const PORT: u16 = 42427;
+#[cfg(target_os = "linux")]
+pub fn capture_permission_status() -> String {
+    wayland::permission_status()
+}
 const TICK: Duration = Duration::from_millis(1);
 const TIMEOUT: Duration = Duration::from_millis(350);
 
@@ -114,6 +118,7 @@ fn spawn(
 pub fn client(
     port: u16,
     key: String,
+    machine_id: String,
     shortcuts: crate::shortcuts::Profile,
     rules: Vec<crate::shortcuts::Rule>,
 ) -> Worker {
@@ -129,7 +134,11 @@ pub fn client(
         let mdns = ServiceDaemon::new().map_err(|err| err.to_string())?;
         let host = hostname();
         let label = host.split('.').next().unwrap_or("precy");
-        let props = [("w", width.to_string()), ("h", height.to_string())];
+        let props = [
+            ("w", width.to_string()),
+            ("h", height.to_string()),
+            ("id", machine_id),
+        ];
         let service = ServiceInfo::new(
             DISCOVERY,
             label,
@@ -149,7 +158,7 @@ pub fn client(
         *status.lock().unwrap() = waiting.clone();
         run_client_link(
             wire,
-            (width, height),
+            platform::input_bounds,
             stop,
             status,
             waiting,
@@ -183,13 +192,15 @@ pub fn client(
 
 fn run_client_link(
     mut wire: Wire,
-    (width, height): (u32, u32),
+    mut geometry: impl FnMut() -> platform::InputBounds,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<String>>,
     waiting: String,
     permission: &str,
     mut input: impl FnMut(Option<EventType>),
 ) {
+    let mut bounds = geometry();
+    let mut geometry_check = Instant::now();
     let mut challenge: Session = rand::random();
     let mut peer = None;
     let mut last_packet = Instant::now();
@@ -197,6 +208,26 @@ fn run_client_link(
     let mut ack = 0;
     let mut previous_position = None;
     while !stop.load(Ordering::Relaxed) {
+        if geometry_check.elapsed() >= Duration::from_millis(250) {
+            geometry_check = Instant::now();
+            let current = geometry();
+            if current != bounds {
+                input(None);
+                bounds = current;
+                peer = None;
+                challenge = rand::random();
+                last_seq = 0;
+                ack = 0;
+                previous_position = None;
+                crate::diagnostics::event(
+                    "client.display_changed",
+                    serde_json::json!({"width":bounds.width,"height":bounds.height}),
+                );
+                *status.lock().unwrap() =
+                    "Display configuration changed; released input and waiting to reconnect".into();
+            }
+        }
+        let (width, height) = (bounds.width.max(1), bounds.height.max(1));
         if peer.is_some() && last_packet.elapsed() > TIMEOUT {
             crate::diagnostics::event("client.timed_out", serde_json::json!({}));
             input(None);
@@ -248,8 +279,8 @@ fn run_client_link(
                             }
                             if let Some((x, y)) = destination {
                                 input(Some(EventType::MouseMove {
-                                    x: x.min(width - 1) as f64,
-                                    y: y.min(height - 1) as f64,
+                                    x: x.min(width - 1) as f64 + bounds.x as f64,
+                                    y: y.min(height - 1) as f64 + bounds.y as f64,
                                 }));
                             }
                             previous_position = destination;
@@ -579,16 +610,21 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
         let mut peers = Vec::new();
         let mut unresolved = Vec::new();
         for (screen, addresses) in screens {
-            // Try the configured endpoint first, then keep every advertised
-            // interface as a fallback until an authenticated client replies.
+            // Numeric endpoints and discovery addresses do not depend on a
+            // potentially stalled system DNS resolver. Resolve the hostname
+            // only when discovery has not supplied a usable interface.
             let mut candidates = Vec::new();
             for name in std::iter::once(&screen.name).chain(&addresses) {
-                if let Ok(addrs) = (name.as_str(), screen.port).to_socket_addrs() {
-                    for addr in addrs.filter(SocketAddr::is_ipv4) {
-                        if !candidates.contains(&addr) {
-                            candidates.push(addr);
-                        }
+                if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
+                    let addr = SocketAddr::from((ip, screen.port));
+                    if !candidates.contains(&addr) {
+                        candidates.push(addr);
                     }
+                }
+            }
+            if candidates.is_empty() {
+                if let Ok(addrs) = (screen.name.as_str(), screen.port).to_socket_addrs() {
+                    candidates.extend(addrs.filter(SocketAddr::is_ipv4));
                 }
             }
             if let Some(&addr) = candidates.first() {
@@ -903,6 +939,98 @@ pub fn benchmark(address: &str, port: u16, secret: &str) -> Result<serde_json::V
     Ok(report)
 }
 
+/// Explicit integration test only: point it at the dedicated input test window.
+/// Does not capture, inspect or log user input or clipboard data.
+pub fn check_input(
+    address: &str,
+    port: u16,
+    secret: &str,
+    position: Position,
+) -> Result<serde_json::Value, String> {
+    if position.0 > 16364 || position.1 > 16364 {
+        return Err("Input test coordinates exceed the supported desktop bounds".into());
+    }
+    let addr = (address, port)
+        .to_socket_addrs()
+        .map_err(|error| error.to_string())?
+        .find(SocketAddr::is_ipv4)
+        .ok_or("No IPv4 address resolved")?;
+    let mut wire = Wire::new(0, secret)?;
+    wire.send(addr, &Packet::Hello);
+    let challenge = loopback_ready(&wire, addr, 0, Duration::from_secs(2))?;
+    let (x, y) = position;
+    let events = [
+        (EventType::ButtonPress(rdev::Button::Left), Some((x, y))),
+        (
+            EventType::MouseMove {
+                x: (x + 20) as f64,
+                y: (y + 20) as f64,
+            },
+            Some((x + 20, y + 20)),
+        ),
+        (
+            EventType::ButtonRelease(rdev::Button::Left),
+            Some((x + 20, y + 20)),
+        ),
+        (
+            EventType::Wheel {
+                delta_x: 0,
+                delta_y: 3,
+            },
+            None,
+        ),
+        (EventType::KeyPress(Key::ShiftLeft), None),
+        (
+            EventType::ButtonPress(rdev::Button::Left),
+            Some((x + 20, y + 20)),
+        ),
+        (
+            EventType::ButtonRelease(rdev::Button::Left),
+            Some((x + 20, y + 20)),
+        ),
+        (EventType::KeyRelease(Key::ShiftLeft), None),
+        (EventType::KeyPress(Key::KeyA), None),
+        (EventType::KeyRelease(Key::KeyA), None),
+        // Intentionally leave this key held; the receiver must release it
+        // after the test socket disappears, without a key-up packet.
+        (EventType::KeyPress(Key::KeyA), None),
+    ];
+    let mut samples = Vec::new();
+    for (index, (event, position)) in events.into_iter().enumerate() {
+        let id = index as u64 + 1;
+        let packet = Packet::Input {
+            challenge,
+            position,
+            events: vec![Transition {
+                id,
+                event,
+                position,
+            }],
+        };
+        let sent = Instant::now();
+        // Repeated transitions are safe: the receiver acknowledges each ID
+        // once and suppresses duplicates. Bound retries to two seconds.
+        loop {
+            wire.send(addr, &packet);
+            if loopback_ready(&wire, addr, id, Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            if sent.elapsed() > Duration::from_secs(2) {
+                return Err("Input test acknowledgment timed out".into());
+            }
+        }
+        samples.push(sent.elapsed().as_secs_f64() * 1000.0);
+        thread::sleep(Duration::from_millis(80));
+    }
+    drop(wire);
+    thread::sleep(TIMEOUT + Duration::from_millis(150));
+    samples.sort_by(f64::total_cmp);
+    Ok(
+        serde_json::json!({"measurement":"input transition acknowledgment RTT, including receiver injection calls; not physical presentation latency",
+        "transitions":samples.len(),"median_ms":samples[samples.len()/2],"max_ms":samples.last(),"disconnect_release_waited_ms":500}),
+    )
+}
+
 /// Exercise the production receiver without input injection or LAN discovery.
 pub fn check_loopback() -> Result<(), String> {
     let key = hex::encode(rand::random::<[u8; 32]>());
@@ -916,7 +1044,12 @@ pub fn check_loopback() -> Result<(), String> {
     let worker = spawn(move |stop, status| {
         run_client_link(
             receiver,
-            (1920, 1080),
+            || platform::InputBounds {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
             stop,
             status,
             "Waiting".into(),
@@ -1028,6 +1161,92 @@ fn loopback_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_hotplug_releases_input_and_maps_negative_desktop_origin() {
+        let key = hex::encode(rand::random::<[u8; 32]>());
+        let receiver = Wire::bind(("127.0.0.1", 0), &key).unwrap();
+        let address = receiver.socket.local_addr().unwrap();
+        let mut sender = Wire::bind(("127.0.0.1", 0), &key).unwrap();
+        let geometry = Arc::new(Mutex::new(platform::InputBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        }));
+        let (deliver, delivered) = std::sync::mpsc::channel();
+        let changed = geometry.clone();
+        let worker = spawn(move |stop, status| {
+            run_client_link(
+                receiver,
+                || *changed.lock().unwrap(),
+                stop,
+                status,
+                "Waiting".into(),
+                "Test",
+                |event| {
+                    let _ = deliver.send(event);
+                },
+            );
+            Ok(())
+        });
+        sender.send(address, &Packet::Hello);
+        let challenge = loopback_ready(&sender, address, 0, Duration::from_secs(1)).unwrap();
+        sender.send(
+            address,
+            &Packet::Input {
+                challenge,
+                position: None,
+                events: vec![Transition {
+                    id: 1,
+                    event: EventType::KeyPress(Key::KeyA),
+                    position: None,
+                }],
+            },
+        );
+        assert_eq!(
+            delivered.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Some(EventType::KeyPress(Key::KeyA))
+        );
+        *geometry.lock().unwrap() = platform::InputBounds {
+            x: -1920,
+            y: 0,
+            width: 3840,
+            height: 1080,
+        };
+        assert_eq!(
+            delivered.recv_timeout(Duration::from_secs(1)).unwrap(),
+            None,
+            "hotplug must release held input"
+        );
+        sender.send(
+            address,
+            &Packet::Input {
+                challenge,
+                position: Some((0, 0)),
+                events: Vec::new(),
+            },
+        );
+        assert!(
+            delivered.recv_timeout(Duration::from_millis(50)).is_err(),
+            "old geometry challenge must not inject"
+        );
+        sender.send(address, &Packet::Hello);
+        let fresh = loopback_ready(&sender, address, 0, Duration::from_secs(1)).unwrap();
+        assert_ne!(fresh, challenge);
+        sender.send(
+            address,
+            &Packet::Input {
+                challenge: fresh,
+                position: Some((0, 0)),
+                events: Vec::new(),
+            },
+        );
+        assert_eq!(
+            delivered.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Some(EventType::MouseMove { x: -1920.0, y: 0.0 })
+        );
+        drop(worker);
+    }
 
     #[test]
     fn client_link_authenticates_deduplicates_releases_and_reconnects() {

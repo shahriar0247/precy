@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   font-family:
     Inter,
     -apple-system,
@@ -8,6 +9,53 @@
   color: #e9edf0;
   background: #111518;
   font-synthesis: none;
+}
+.dropdown-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid #52656f;
+  background: #151e23;
+  color: #f0f5f7;
+  text-align: left;
+  min-height: 42px;
+}
+.dropdown-content {
+  z-index: 1000;
+  background: #19252c;
+  color: #f0f5f7;
+  border: 1px solid #607580;
+  border-radius: 9px;
+  box-shadow: 0 12px 40px #0009;
+  padding: 5px;
+  min-width: var(--radix-select-trigger-width);
+  max-height: min(320px, var(--radix-select-content-available-height));
+  overflow: hidden;
+}
+.dropdown-option {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  border-radius: 5px;
+  padding: 10px 12px;
+  cursor: pointer;
+  outline: none;
+  font-size: 13px;
+  color: #f0f5f7;
+  background: #19252c;
+}
+.dropdown-option[data-highlighted] {
+  background: #365448;
+  color: #fff;
+}
+.dropdown-option[data-state="checked"] {
+  color: #bcebd0;
+}
+.dropdown-scroll {
+  text-align: center;
+  padding: 4px;
+  color: #bcebd0;
 }
 * {
   box-sizing: border-box;
@@ -345,6 +393,30 @@ input[type="number"] {
 .button-row {
   display: flex;
   gap: 9px;
+  flex-wrap: wrap;
+}
+.pairing-reveal {
+  margin: 16px 0;
+}
+.pairing-reveal input {
+  font-family: monospace;
+  font-size: 12px;
+  width: 100%;
+}
+.video-viewport {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+.video-canvas {
+  display: block;
+  background: #080c0e;
+  width: 100%;
+  height: auto;
+  max-height: 65vh;
+  object-fit: contain;
+  margin-top: 18px;
+  border-radius: 9px;
 }
 @media (max-width: 950px) {
   aside {

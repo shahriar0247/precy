@@ -22,6 +22,104 @@ extern "C" {
     fn CFRelease(value: *const std::ffi::c_void);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+pub fn input_bounds() -> InputBounds {
+    #[cfg(target_os = "linux")]
+    if wayland() {
+        if let Some(bounds) = crate::wayland_inject::input_bounds() {
+            return bounds;
+        }
+    }
+    let displays = crate::capture::displays();
+    let rectangles: Vec<_> = displays
+        .iter()
+        .filter_map(|display| {
+            Some((
+                display["x"].as_i64()? as i32,
+                display["y"].as_i64()? as i32,
+                display["logical_width"].as_u64()? as u32,
+                display["logical_height"].as_u64()? as u32,
+            ))
+        })
+        .collect();
+    bounds_union(&rectangles).unwrap_or_else(|| {
+        let (width, height) = rdev::display_size().unwrap_or((1920, 1080));
+        InputBounds {
+            x: 0,
+            y: 0,
+            width: width.max(1).min(32768) as u32,
+            height: height.max(1).min(32768) as u32,
+        }
+    })
+}
+pub fn ad_hoc_signing() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn precy_signing_adhoc() -> i32;
+        }
+        static STATE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        return *STATE.get_or_init(|| match unsafe { precy_signing_adhoc() } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+pub fn bounds_union(rectangles: &[(i32, i32, u32, u32)]) -> Option<InputBounds> {
+    let rectangles: Vec<_> = rectangles
+        .iter()
+        .copied()
+        .filter(|(_, _, w, h)| *w > 0 && *h > 0)
+        .collect();
+    let x = rectangles.iter().map(|rect| rect.0).min()?;
+    let y = rectangles.iter().map(|rect| rect.1).min()?;
+    let right = rectangles
+        .iter()
+        .map(|rect| rect.0 as i64 + rect.2 as i64)
+        .max()?;
+    let bottom = rectangles
+        .iter()
+        .map(|rect| rect.1 as i64 + rect.3 as i64)
+        .max()?;
+    Some(InputBounds {
+        x,
+        y,
+        width: (right - x as i64).clamp(1, 32768) as u32,
+        height: (bottom - y as i64).clamp(1, 32768) as u32,
+    })
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    #[test]
+    fn input_desktop_includes_left_and_upper_monitors() {
+        assert_eq!(
+            super::bounds_union(&[
+                (-1920, 0, 1920, 1080),
+                (0, 0, 1936, 1210),
+                (0, -1080, 1920, 1080)
+            ]),
+            Some(super::InputBounds {
+                x: -1920,
+                y: -1080,
+                width: 3856,
+                height: 2290
+            })
+        );
+        assert_eq!(super::bounds_union(&[]), None);
+        assert_eq!(super::bounds_union(&[(0, 0, 0, 1080)]), None);
+    }
+}
+
 pub fn permissions(prompt: bool) -> String {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -57,7 +155,11 @@ pub fn permissions(prompt: bool) -> String {
     {
         let _ = prompt;
         if wayland() {
-            return "Wayland requests input access when you start either role.".into();
+            return format!(
+                "Wayland host capture: {} · Client control: {}",
+                crate::engine::capture_permission_status(),
+                crate::wayland_inject::permission_status()
+            );
         }
         if std::env::var_os("DISPLAY").is_none() {
             return "An X11 session is required for desktop input.".into();
@@ -79,6 +181,10 @@ pub fn permissions(prompt: bool) -> String {
 }
 
 pub fn injection_available() -> bool {
+    #[cfg(target_os = "linux")]
+    if wayland() {
+        return crate::wayland_inject::READY.load(std::sync::atomic::Ordering::Acquire);
+    }
     #[cfg(target_os = "macos")]
     unsafe {
         return AXIsProcessTrustedWithOptions(std::ptr::null());
@@ -279,6 +385,10 @@ pub fn warp(x: f64, y: f64) {
 }
 
 pub struct Injector {
+    #[cfg(target_os = "linux")]
+    wayland: Option<crate::wayland_inject::Injector>,
+    #[cfg(target_os = "macos")]
+    native_mouse: Option<crate::macos_mouse::Mouse>,
     held: Vec<rdev::EventType>,
     mouse: Option<enigo::Enigo>,
     retry: std::time::Instant,
@@ -334,6 +444,10 @@ fn inject_key(
 impl Injector {
     pub fn new() -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            wayland: wayland().then(crate::wayland_inject::Injector::new),
+            #[cfg(target_os = "macos")]
+            native_mouse: None,
             held: Vec::new(),
             mouse: None,
             retry: std::time::Instant::now(),
@@ -353,8 +467,31 @@ impl Injector {
     }
 
     pub fn apply(&mut self, event: &rdev::EventType) -> Result<(), String> {
-        use enigo::{Axis, Coordinate, Direction, Mouse};
+        #[cfg(not(target_os = "windows"))]
+        use enigo::Coordinate;
+        use enigo::{Axis, Direction, Mouse};
         use rdev::{Button, EventType::*};
+        #[cfg(target_os = "linux")]
+        if let Some(injector) = &self.wayland {
+            injector.apply(*event)?;
+            self.remember(event);
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(event, MouseMove { .. } | ButtonPress(_) | ButtonRelease(_)) {
+            if !injection_available() {
+                return Err("macOS Accessibility permission is required".into());
+            }
+            if self.native_mouse.is_none() {
+                self.native_mouse = Some(crate::macos_mouse::Mouse::new()?);
+            }
+            self.native_mouse
+                .as_mut()
+                .unwrap()
+                .apply(event, &self.held)?;
+            self.remember(event);
+            return Ok(());
+        }
         self.prepare();
         let Some(mouse) = &mut self.mouse else {
             return Err("Input injection is unavailable. Check input permissions.".into());
@@ -368,6 +505,12 @@ impl Injector {
         let result: Result<(), String> = (|| {
             match *event {
                 MouseMove { x, y } => {
+                    #[cfg(target_os = "windows")]
+                    unsafe {
+                        windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x as i32, y as i32)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    #[cfg(not(target_os = "windows"))]
                     mouse
                         .move_mouse(x as i32, y as i32, Coordinate::Abs)
                         .map_err(|error| error.to_string())?;
@@ -406,13 +549,18 @@ impl Injector {
             Ok(())
         })();
         result?;
+        self.remember(event);
+        Ok(())
+    }
+
+    fn remember(&mut self, event: &rdev::EventType) {
+        use rdev::EventType::*;
         match *event {
             KeyPress(_) | ButtonPress(_) if !self.held.contains(event) => self.held.push(*event),
             KeyRelease(key) => self.held.retain(|held| *held != KeyPress(key)),
             ButtonRelease(button) => self.held.retain(|held| *held != ButtonPress(button)),
             _ => {}
         }
-        Ok(())
     }
 
     pub fn release(&mut self) {

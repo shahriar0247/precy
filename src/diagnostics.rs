@@ -110,15 +110,25 @@ pub fn serve() -> io::Result<()> {
                             "command":{"type":"string","enum":[
                                 "status","start","stop","set_role","permissions",
                                 "request_permissions","layout","set_layout","settings",
-                                "files","send_file","cancel_file","open_received_folder"
+                                "files","send_file","cancel_file","open_received_folder",
+                                "video_share","video_stop_share","video_view","video_stop_view",
+                                "virtual_display_create","virtual_display_remove",
+                                "viewer_control_start","viewer_control_stop",
+                                "screen_permissions","request_screen_permission"
                             ]},
                             "role":{"type":"string","enum":["host","client","choose"]},
                             "path":{"type":"string"},
                             "host":{"type":"string"},
                             "id":{"type":"string"},
+                            "fps":{"type":"integer","minimum":1,"maximum":144},
+                            "bitrate":{"type":"integer","minimum":1000000,"maximum":500000000},
+                            "display":{"type":"integer","minimum":0},
+                            "width":{"type":"integer","minimum":320,"maximum":8192},
+                            "height":{"type":"integer","minimum":200,"maximum":8192},
+                            "region":{"type":"object","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"]},
                             "shortcuts":{"type":"string","enum":["automatic","native","alt_command","alt_control"]},
                             "shortcut_rules":{"type":"array","maxItems":64,"items":{
-                                "type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},
+                                "type":"object","properties":{"from":{"oneOf":[{"type":"string"},{"type":"object","properties":{"Unknown":{"type":"integer","minimum":0,"maximum":4294967295u64}},"required":["Unknown"],"additionalProperties":false}]},"to":{"oneOf":[{"type":"string"},{"type":"object","properties":{"Unknown":{"type":"integer","minimum":0,"maximum":4294967295u64}},"required":["Unknown"],"additionalProperties":false}]}},
                                 "required":["from","to"]
                             }},
                             "screens":{"type":"array","maxItems":16,"items":{
@@ -138,6 +148,7 @@ pub fn serve() -> io::Result<()> {
                 {"name":"recent_events","description":"Read the latest 100 local Precy diagnostic events","inputSchema":{"type":"object","properties":{}}},
                 {"name":"input_permissions","description":"Check current input permission state without prompting","inputSchema":{"type":"object","properties":{}}},
                 {"name":"saved_layout","description":"Read the saved monitor layout and shortcut profile","inputSchema":{"type":"object","properties":{}}},
+                {"name":"check_portals","description":"Linux only: check ScreenCast capabilities through three independently owned runtime/connection lifecycles, without permission prompts or input injection","inputSchema":{"type":"object","properties":{}}},
                 {"name":"check_loopback","description":"Test the local encrypted UDP receiver, duplicate suppression, timeout release and reconnect without touching desktop input","inputSchema":{"type":"object","properties":{}}}
                 ,{"name":"benchmark_link","description":"Measure 100 authenticated UDP ready-response round trips to an idle Precy client. Does not inject input. Stop the host first. May take up to 11 seconds.","inputSchema":{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"integer","minimum":1,"maximum":65535}},"required":["host"]}}
             ]})),
@@ -152,6 +163,10 @@ pub fn serve() -> io::Result<()> {
                         })
                     }
                     Some("recent_events") => Some(json!(recent())),
+                    Some("check_portals") => Some(
+                        super::capture::check_portal_lifecycle()
+                            .unwrap_or_else(|error| json!({"passed":false,"error":error})),
+                    ),
                     Some("benchmark_link") => {
                         let arguments = &request["params"]["arguments"];
                         Some(match (super::Config::read(), arguments["host"].as_str()) {

@@ -41,7 +41,7 @@ pub struct Service {
     key: String,
 }
 
-fn cipher(key: &str) -> Result<XChaCha20Poly1305> {
+pub(crate) fn cipher(key: &str) -> Result<XChaCha20Poly1305> {
     XChaCha20Poly1305::new_from_slice(&hex::decode(key).map_err(|_| "Invalid pairing key")?)
         .map_err(|_| "Invalid pairing key".into())
 }
@@ -60,7 +60,11 @@ fn session_cipher(key: &str, challenge: &str) -> Result<XChaCha20Poly1305> {
     XChaCha20Poly1305::new_from_slice(&session).map_err(|_| "Invalid session key".into())
 }
 
-fn write_frame(stream: &mut TcpStream, cipher: &XChaCha20Poly1305, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_frame(
+    stream: &mut TcpStream,
+    cipher: &XChaCha20Poly1305,
+    bytes: &[u8],
+) -> Result<()> {
     if bytes.len() > FRAME {
         return Err("Transfer frame exceeds limit".into());
     }
@@ -76,7 +80,7 @@ fn write_frame(stream: &mut TcpStream, cipher: &XChaCha20Poly1305, bytes: &[u8])
         .map_err(|e| e.to_string())
 }
 
-fn read_frame(stream: &mut TcpStream, cipher: &XChaCha20Poly1305) -> Result<Vec<u8>> {
+pub(crate) fn read_frame(stream: &mut TcpStream, cipher: &XChaCha20Poly1305) -> Result<Vec<u8>> {
     let mut size = [0; 4];
     stream.read_exact(&mut size).map_err(|e| e.to_string())?;
     let size = u32::from_be_bytes(size) as usize;
@@ -87,10 +91,16 @@ fn read_frame(stream: &mut TcpStream, cipher: &XChaCha20Poly1305) -> Result<Vec<
     stream.read_exact(&mut frame).map_err(|e| e.to_string())?;
     cipher
         .decrypt((&frame[..24]).into(), &frame[24..])
-        .map_err(|_| "File-channel authentication failed".into())
+        .map_err(|_| {
+            "Channel authentication failed. Check the pairing key on both computers.".into()
+        })
 }
 
-fn message(stream: &mut TcpStream, cipher: &XChaCha20Poly1305, value: Value) -> Result<()> {
+pub(crate) fn message(
+    stream: &mut TcpStream,
+    cipher: &XChaCha20Poly1305,
+    value: Value,
+) -> Result<()> {
     write_frame(
         stream,
         cipher,
@@ -98,12 +108,12 @@ fn message(stream: &mut TcpStream, cipher: &XChaCha20Poly1305, value: Value) -> 
     )
 }
 
-fn read_message(stream: &mut TcpStream, cipher: &XChaCha20Poly1305) -> Result<Value> {
+pub(crate) fn read_message(stream: &mut TcpStream, cipher: &XChaCha20Poly1305) -> Result<Value> {
     serde_json::from_slice(&read_frame(stream, cipher)?)
         .map_err(|_| "Invalid file protocol message".into())
 }
 
-fn configure(stream: &TcpStream) -> Result<()> {
+pub(crate) fn configure(stream: &TcpStream) -> Result<()> {
     // Accepted sockets inherit nonblocking mode on macOS.
     stream
         .set_nonblocking(false)
@@ -165,10 +175,13 @@ pub fn open_received_folder() -> Result<()> {
     Ok(())
 }
 
-fn digest(file: &mut File) -> Result<String> {
+fn digest(file: &mut File, cancelled: impl Fn() -> bool) -> Result<String> {
     let mut hash = Sha256::new();
     let mut chunk = [0; 65536];
     loop {
+        if cancelled() {
+            return Err("Transfer cancelled".into());
+        }
         let count = file.read(&mut chunk).map_err(|e| e.to_string())?;
         if count == 0 {
             break;
@@ -286,14 +299,14 @@ impl Service {
                 direction: "send".into(),
                 bytes: 0,
                 total: metadata.len(),
-                state: "transferring".into(),
+                state: "preparing".into(),
                 error: None,
             },
         );
         let job = id.clone();
         let worker = thread::spawn(move || {
             let result = (|| {
-                let hash = digest(&mut file)?;
+                let hash = digest(&mut file, || cancelled.load(Ordering::Acquire))?;
                 if cancelled.load(Ordering::Acquire) {
                     return Err("Cancelled".into());
                 }
@@ -329,6 +342,7 @@ impl Service {
                 if offset > metadata.len() {
                     return Err("Invalid resume offset".into());
                 }
+                update(&transfers, &job, offset, "transferring", None);
                 file.seek(SeekFrom::Start(offset))
                     .map_err(|e| e.to_string())?;
                 let mut chunk = [0; 65536];
@@ -382,10 +396,9 @@ impl Service {
             return Ok(());
         }
         let mut transfers = self.transfers.lock().unwrap();
-        if let Some(transfer) = transfers
-            .iter_mut()
-            .find(|transfer| transfer.id == id && transfer.state == "transferring")
-        {
+        if let Some(transfer) = transfers.iter_mut().find(|transfer| {
+            transfer.id == id && matches!(transfer.state.as_str(), "transferring" | "verifying")
+        }) {
             transfer.state = "cancelling".into();
             return Ok(());
         }
@@ -463,7 +476,7 @@ fn receive_payload(
         {
             let mut existing = File::open(&destination).map_err(|e| e.to_string())?;
             if existing.metadata().map_err(|e| e.to_string())?.len() == total
-                && digest(&mut existing)? == hash.to_lowercase()
+                && digest(&mut existing, || stop.load(Ordering::Acquire))? == hash.to_lowercase()
             {
                 message(stream, encryption, json!({"offset":total}))?;
                 return message(stream, encryption, json!({"complete":true}));
@@ -541,7 +554,16 @@ fn receive_payload(
         }
         output.sync_all().map_err(|e| e.to_string())?;
         output.rewind().map_err(|e| e.to_string())?;
-        if digest(&mut output)? != hash.to_lowercase() {
+        update(transfers, &id, offset, "verifying", None);
+        if digest(&mut output, || {
+            stop.load(Ordering::Acquire)
+                || transfers
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|transfer| transfer.id == id && transfer.state == "cancelling")
+        })? != hash.to_lowercase()
+        {
             drop(output);
             let _ = fs::remove_file(&part);
             return Err("File integrity verification failed".into());

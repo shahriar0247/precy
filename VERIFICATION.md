@@ -13,12 +13,12 @@ Each requirement remains open until its normal user workflow is verified.
 | Diagnostics | Bounded JSONL events | Actionable error classification and latency metrics |
 | MCP | Authenticated live engine IPC; invalid token rejected; permissions, layout add/edit/remove, three client and two host cycles passed on both machines | Sustained session tests and full capability coverage |
 | Shortcuts | Stateful modifier profiles, individual key overrides, canonical media keys and collision-release test | Individual chord overrides and physical media-key verification |
-| Files | Encrypted resumable channel, SHA-256, cancellation, persistent received list; live 1 MiB Linux→Mac transfer passed | Reverse transfer, live interruption, native file clipboard paste |
-| Streaming | Not implemented | Native capture, codecs, encrypted transport and benchmarks |
-| Virtual displays | Not implemented | Supported platform implementation and cleanup |
-| Reliability suite | 13 Linux and 12 Mac tests passed; UI workflow passed on both | Sustained physical two-machine suite |
+| Files | Encrypted resumable channel, SHA-256, cancellation, persistent received list; live 1 MiB transfer passed in both directions | Live interruption, new file-picker and native file-clipboard workflow |
+| Streaming | Native capture/encode code for three platforms; real Mac→Linux 3872×2420 and Linux→Mac 1920×1200 decode/presentation passed; baseline benchmark recorded | Low-latency comparison, viewer input, native Windows execution and sustained regression |
+| Virtual displays | Mac live creation/quit cleanup passed; Linux portal VIRTUAL source; Windows owned-provider integration | Pixel-exact mode retest, crash recovery, Linux and Windows live creation/cleanup |
+| Reliability suite | 20 Linux and 19 Mac tests passed; 0.2 native UI/lifecycle checks passed on both; Linux/Mac native input targets passed | New viewer/multi-monitor workflows and sustained physical two-machine suite |
 | Packaging | React desktop installed Linux/Mac; Windows engine cross-check passed; Windows install script added | Windows native package/runtime verification |
-| Repository | Clean at audit, commit 3c07592 | Push reviewed increments |
+| Repository | 0.2 checkpoint includes MIT licensing, product README, tests and evidence; first increment 37d16c2 already published | Future work tracked in README; Git history records the published checkpoint |
 
 Audit on 2026-12-01: both apps were closed. Mac reachable over SSH at
 192.168.50.2. Its attached display reports 3872×2420 pixels, 1936×1210 logical
@@ -63,3 +63,277 @@ check macOS Local Network access for Precy. A generated fixture remains at
 Streaming and virtual displays are not implemented. No physical verification is
 claimed by automated or SSH tests. Native CI for all three platforms was added;
 results have not yet been observed.
+
+## In progress after 37d16c2
+
+The first reviewed increment was pushed to `origin/current` as `37d16c2`.
+GitHub Actions run 46629994088 passed the native engine test step on Windows and
+Linux and is still building packages. macOS-14 job was cancelled before steps;
+investigation pending.
+
+User confirmed all Mac grants. Reverse TCP transfer still fails with error 65
+from the engine helper while the Mac's separate `nc` succeeds. Apple Developer
+Forums thread 855251 reports macOS 27 helpers failing to inherit Local Network
+access. Removing the helper-process boundary: engine code moved to `src/lib.rs`
+and the Tauri desktop now links it directly. Linux's 13 library tests pass.
+Native desktop builds, Mac reverse-transfer retry, and lifecycle regression are
+in progress. Current working changes are not yet deployed or committed.
+
+Follow-up evidence: with the engine inside the Mac desktop process, a 1 MiB
+Mac→Linux transfer completed and its SHA-256 matched exactly. Both fixtures were
+removed. Mac reports Accessibility and Input Monitoring granted. macOS helper
+inheritance is therefore avoided in the new architecture. Root tray-icon was
+updated to 0.27 to match Tauri and remove duplicate Objective-C class symbols.
+CI's cancelled Mac job reported unsupported `macos-14-arm64-us-default`; runner
+changed to `macos-latest`.
+
+User reported white-on-white native dropdown options. All four dropdowns now
+use shared Radix controls with explicit dark foreground/background, keyboard
+navigation and focus handling. Native UI test now opens each and checks 4.5:1
+contrast and selection; its current build is not yet verified/deployed.
+
+Live input fixture `scripts/mac-input-target.swift` receives only generated
+test events and records counts, never text. Keyboard down/up, timeout key
+release and scroll passed; click/drag did not reach its window. Input-ack RTT
+for seven transitions was median 2.189727 ms, max 3.242466 ms (including receiver
+injection calls, not display latency). Investigating AppKit mouse-state caching
+on the engine thread. New `src/macos_mouse.rs` posts Quartz mouse events using
+tracked synthetic position/button state; native build and retest pending.
+
+Latest input retest passed: native target counted one down, one up, one drag,
+one scroll, two generated key-downs and two key-ups. Neither key nor button was
+held after timeout. Median input-ack RTT 2.19205 ms, max 3.193722 ms for seven
+transitions. Fixture coordinates now wait 1.5 seconds for AeroSpace tiling; the
+earlier click/drag failures were caused by publishing coordinates before that
+window move. This is injected-input verification, not human physical-input
+recovery or host edge-crossing verification.
+
+Shared dropdown selection and contrast checks passed on both native desktops.
+GitHub run 46629994088 completed native Windows and Linux tests, release builds
+and package artifact upload successfully for 37d16c2. Current in-process changes
+still need their own final CI run.
+
+In progress: replacing Linux Wayland Enigo initialization (which synchronously
+waits on a portal and cannot be cancelled) with an owned, cancellable portal/EIS
+driver in `src/wayland_inject.rs`. It advertises input readiness only after the
+desktop grants keyboard and pointer devices. Live denial/closing-prompt,
+grant, input and teardown tests are pending; keep Linux stopped except tests.
+
+Wayland follow-up: the native Linux UI regression passed with the owned portal
+driver, including client cancellation and window close. Removed Enigo's older
+libei backend/dependency path. Grant and actual Linux EIS injection still need
+live verification. Added nearby-computer discovery and explicit local pairing
+key reveal/generation to React; status omits secrets. These additions need their
+normal-workflow UI checks.
+
+## Streaming implementation in progress (not verified)
+
+- `native/capture_macos.m`: ScreenCaptureKit at display-mode pixel dimensions,
+  VideoToolbox H.264, hardware encoder detection, 1–144 fps request, bounded
+  capture/encode queue, no dependent encoded-frame drops. Native Objective-C
+  compile and Rust link passed on the Mac. Screen Recording grant and real
+  capture/playback remain untested.
+- `src/video.rs`: authenticated TCP 42429, fresh domain-separated video-session
+  key, encrypted metadata/chunks, strict sequence/offset and 8 MiB frame bounds,
+  three-frame receiver queue and clock-offset estimate. Requires local sharing
+  to be explicitly enabled before capture. Video bytes use binary webview IPC,
+  never MCP or diagnostics.
+- `desktop/src/VideoPanel.jsx`: sharing/viewing controls, WebCodecs decoder,
+  canvas and measured frame/latency counters. This build's Linux/macOS webview
+  decoder support is not yet checked. Capture-to-canvas scheduling is an
+  estimate and excludes display scanout/panel response. No 144 fps or video
+  latency result has been claimed.
+- Linux/Windows native capture are still unimplemented and explicitly reported
+  as unsupported by the current video backend. Virtual displays are still
+  unimplemented. Continue implementing; these are not completion blockers by
+  themselves.
+- `cargo test --locked`: latest Linux suite 14/14 passed, including encrypted
+  video reaching binary IPC and invalid chunk-offset rejection. Mac release and
+  UI rebuild are running. Final three-platform regression and publishing are
+  deferred until the remaining development, per the user's latest instruction.
+
+### Current development state (supersedes earlier streaming notes)
+
+- Linux capture now owns a cancellable ScreenCast portal/PipeWire session and
+  bounded GStreamer H.264 pipeline, preferring VA-API/NVIDIA hardware encoding
+  with a software fallback. Rust and native C compilation pass. Actual portal
+  grant, capture and playback are not verified.
+- Windows capture now uses Windows Graphics Capture, D3D11 BGRA→NV12 conversion
+  and Media Foundation hardware encoder discovery with a software fallback.
+  Windows Rust target check passes; native Windows runtime is not verified.
+- Both installed native webviews report WebCodecs support. This proves API
+  availability, not actual stream decode or hardware decoding.
+- Video reconnect now creates a new decoder for each authenticated stream ID,
+  retries with bounded backoff, and recreates capture after display-mode changes.
+  Live reconnect remains unverified.
+- Linux virtual-monitor selection uses the portal's VIRTUAL source capability.
+  Unsupported compositors return an explicit error; owned portal-session close
+  removes its virtual monitor. Code check passes; live creation/cleanup pending.
+  Mac/Windows virtual-display integration remains unfinished.
+- Mac Screen Recording preflight still reports false on the running app.
+  Accessibility/Input Monitoring remain independently verified as granted.
+- Latest Linux suite: 14/14 pass. Added config unknown-field preservation,
+  UI engine-error notices, numeric discovery endpoint preference over DNS and
+  Mac mouse modifier propagation; cross-platform regression is in progress.
+
+Final review, README rewrite, final commit/push, and installation regression are
+pending completion of remaining development. No final completion is claimed.
+
+### Viewer control and virtual-display follow-up
+
+- Viewer controller uses the real encrypted input packets, ordered transition
+  retries and receiver logical dimensions. Lost-ACK retransmission and focus
+  lease expiry pass without OS injection. Keyboard/pointer/wheel UI handlers
+  stop on focus loss, hidden page, pointer cancellation or queue overflow.
+  Native viewer interaction remains unverified.
+- Optional Mac BetterDisplay and Windows virtual-display-rs providers now have
+  bounded helper execution, unique owned names, persistent cleanup intent and
+  shutdown/startup removal. Windows removes only a matching ID/name; no global
+  remove-all command exists. Provider absence is visible. Neither provider is
+  installed or live verified on available machines.
+- Native file picker and explicit copied-file paste use desktop APIs. Clipboard
+  contents are never logged or polled. Files still use the encrypted transfer
+  engine. Build checks pass; actual picker/paste workflow remains unverified.
+- Frontend control IPC now runs on a blocking worker rather than the UI thread.
+- User asked to request Mac Screen Recording again; request was retriggered and
+  System Settings reopened. Preflight remains false pending user grant.
+
+### Live integration findings
+
+- Latest Linux native `--ui-check` passed after picker/clipboard integration:
+  navigation, four dropdowns' contrast/selection, settings, layout and client
+  Start/Stop; WebCodecs reports available. Picker and clipboard actions are not
+  covered by this existing test yet.
+- Found/fixed an engine-only Quit leaving a desktop window behind. Retest of
+  current Linux build: MCP Quit exited the desktop process, with no TCP 42428
+  or 42429 listeners afterward. The desktop now observes owned-engine exit.
+- Linux GNOME portal backend had segfaulted (journal showed deleted libgio).
+  Restarted backend advertised ScreenCast source bits 7, while the frontend
+  retained 0. After stopping test sessions and restarting the user portal,
+  frontend source bits recovered to 7. Added periodic bounded capability checks
+  and actionable UI errors. No user settings changed.
+- Mac Screen Recording preflight now reports true. Its current input grants
+  unexpectedly report required again; recheck before the next input test.
+- First Mac→Linux real-video attempt failed in WebCodecs. GST_DEBUG=2 isolated
+  `h264parse`: WebKit negotiated AVC without codec_data for Annex B samples.
+  Implemented explicit AVC configuration and length-prefixed conversion, with
+  two passing JS format tests. Full-resolution live retry is in progress.
+- BetterDisplay 5.3.3 installed in Mac user Applications; CLI responds. No
+  provider virtual display has been created yet. Creation now uses the default
+  preset plus ordinary mode selection to avoid requiring custom-mode licensing.
+- Capture failure now disables local sharing until the user re-enables it,
+  preventing reconnect loops from repeatedly prompting after a denied portal.
+  Display-configuration changes remain eligible for automatic reconnect.
+
+Mac→Linux video retest after explicit AVC configuration passed at 3872×2420,
+seven frames decoded and drawn. First sustained generated-pattern baseline,
+144 fps requested at 60 Mbps, about 20 seconds: 639 presented frames,
+30.22596 presented fps, median capture-to-canvas 124.653 ms, p95 182.183 ms,
+clock uncertainty ±0.228 ms. Source sampled after 219 frames reported hardware
+encoding, 42.686 changed frames/s and 59.367 ms average capture-to-encoded age.
+These are software timestamps, excluding scanout/panel response. Baseline does
+not meet the 144 fps target. Added VideoToolbox low-latency rate-control
+selection, bounded frame-delay hints and periodic forced IDRs; new native Mac
+tests/build pass, deployment and comparison benchmark pending.
+
+Mac virtual-display integration passed through the running app: create returned
+an owned identifier; CoreGraphics reported the original 3872×2420@120 display
+plus a 3840×2160@60 backing surface for the requested 1920×1080 HiDPI mode.
+MCP Quit removed the owned display and exited the updated desktop; CoreGraphics
+then reported one active display. Added explicit non-HiDPI mode selection for
+pixel-exact requests and native capture-display lists/selection; those newer
+changes still need verification. Unrelated displays were not removed.
+
+Live `check-file-recovery.py` passed: 128 MiB generated fixture, cancellation
+after 6,488,064 bytes, receiver partial existed with no published destination,
+retry completed and remote SHA-256 matched. Generated files were cleaned up.
+Hashing and verification now support cancellation as well as data transfer.
+
+Confirmed Mac ad-hoc signing changes invalidate OS grants after updates. No
+valid signing identity exists. Added per-user local development identity setup
+and installer reuse (or explicit PRECY_SIGN_IDENTITY). Keychain import over SSH
+failed twice with "User interaction is not allowed". User must run the prepared
+script locally; private key remains in login Keychain, temporary PEM is removed,
+and no password is requested in commands. Stable-identity update preservation
+is not yet tested. Do not repeatedly re-grant against different ad-hoc builds.
+
+Found an independent Linux lifecycle bug: ashpd caches a global D-Bus connection
+but workers used short-lived Tokio runtimes. After a runtime dropped, a later
+worker could reuse a connection whose I/O task was dead. All Input Capture,
+Remote Desktop, ScreenCast and capability paths now create explicit owned
+connections via with_connection. `cargo run -- --check-portals` passed three
+successive independent runtime cycles with source bits [7,7,7] and no permission
+prompt. Full GUI/role/capture regression of this fix remains in progress.
+
+User selected MIT. Added LICENSE and package metadata. README product rewrite
+is drafted with truthful feature/verification limits; final screenshots/evidence
+and final review/push remain pending.
+
+Linux capture subsequently passed its native Mac playback test at 1920×1200,
+four frames drawn. Fix: let PipeWire negotiate native variable frame rate,
+then use raw-frame videorate before the encoder. Fixed-rate caps immediately
+after pipewiresrc had caused "no more input formats". Live bidirectional video
+smoke tests now pass; sustained Linux-source benchmark remains pending.
+
+Latest geometry work: receiver uses the union of native desktop bounds,
+including negative Mac/Windows origins and Wayland EIS regions. Geometry
+changes release held input, invalidate the challenge and require reconnect.
+Production-receiver synthetic hotplug/release/negative-origin regression
+passes. Viewer control is mapped to the captured display's logical rectangle;
+unknown/mismatched mappings are rejected. Windows absolute pointer now uses
+SetCursorPos rather than Enigo's primary-only coordinate conversion. Native
+Mac/Windows/Wayland multi-monitor verification remains pending.
+
+EIS frame timestamps corrected from session-relative elapsed time to
+CLOCK_MONOTONIC as required by the protocol. Added a native cross-platform
+generated input target and Shift-click checks. Actual Linux injection through
+this target is still pending portal grant and the current build.
+
+Prepared stable-signing setup was opened in the Mac's Terminal so OS Keychain
+authorization can occur in a GUI session. Waiting for the user's result. No
+private signing key or password was added to the repository.
+
+## 0.2 development release checkpoint
+
+User explicitly requested shipping the completed work for now, with unfinished
+work and future direction in README. This is a development release checkpoint,
+not completion of all 15 original requirements.
+
+- Linux 20/20 and Mac 19/19 engine tests pass; JavaScript AVC-format tests 2/2
+  pass. Windows x86_64 MSVC target check passes for current 0.2 source.
+- 0.2 installed on Linux and Mac. Native `--ui-check` passes on both, including
+  dropdown contrast, settings/layout mutations and client Start/Stop.
+- `check-control.py` passes on both current installations: private endpoint,
+  invalid token, permissions, layout add/edit/remove, three Client cycles and
+  two Host cycles. User layouts/roles restored by the scripts.
+- Linux native portal input target passed click, drag, scroll, Shift-click,
+  key-up and disconnect release: 11 generated transitions, median ack RTT
+  1.168417 ms, max 3.199786 ms, including injection calls.
+- Current Mac native target passed: two mouse downs/ups, two drag callbacks,
+  one scroll, one Shift-click, two test-key downs/ups, no held button or test
+  key afterward. Eleven transition acknowledgments: median 1.116918 ms,
+  max 5.507828 ms. Neither result is human physical-input verification.
+- Mac local signing setup now uses one valid per-user code-signing identity.
+  Self-signed certificate trust uses trustRoot restricted to codeSign; setup
+  reuses an existing identity. Private key stays in login Keychain. Installation
+  and signing succeed in the Mac's Terminal; SSH signing can still be denied by
+  Keychain security-session policy, so a local installer launcher is provided.
+- Current Mac certificate signature verifies with `codesign --verify --deep
+  --strict`. Accessibility stayed granted across the certificate-signed update
+  to 0.2. Input Monitoring is now granted. Screen Recording currently reports
+  false and remains a user grant before further Mac-source streaming tests.
+- Credential-pattern scan found no private keys, access tokens, sshpass or
+  password assignments in source/scripts/frontend/docs. Configuration and
+  signing material are outside the repository.
+- README contains tested capabilities, actual performance baseline, explicit
+  unfinished work and proposed next milestones; MIT license added per user.
+
+Final Mac pixel-exact mode test was rejected by BetterDisplay. Its failure path
+removed the owned display (CoreGraphics active count returned to one). Removed
+the unverified non-HiDPI flag, retaining the previously verified logical/HiDPI
+preset and labeling Mac virtual dimensions accordingly. Pixel-exact mode
+selection remains unfinished.
+
+This checkpoint retains explicit Windows hardware/runtime and physical-test
+limitations regardless of build success. README is the current remaining-work
+and proposed-development list.

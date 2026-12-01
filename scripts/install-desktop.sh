@@ -17,13 +17,7 @@ case "$(uname -s)" in
     sed "s|@EXEC@|$HOME/.local/bin/precy-desktop|" scripts/app.precy.kvm.desktop > "$data/applications/app.precy.kvm.desktop"
     ;;
   Darwin)
-    sh scripts/install-macos.sh
-    app="$HOME/Applications/Precy.app"
-    install -m 755 target/release/precy "$app/Contents/MacOS/precy-engine.new"
-    mv "$app/Contents/MacOS/precy-engine.new" "$app/Contents/MacOS/precy-engine"
-    install -m 755 desktop/src-tauri/target/release/precy-desktop "$app/Contents/MacOS/precy.new"
-    mv "$app/Contents/MacOS/precy.new" "$app/Contents/MacOS/precy"
-    codesign --force --deep --sign - "$app"
+    PRECY_DESKTOP_BINARY="$PWD/desktop/src-tauri/target/release/precy-desktop" sh scripts/install-macos.sh
     ;;
   *) printf '%s\n' "Use the Windows release build for this platform." >&2; exit 1 ;;
 esac
