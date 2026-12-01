@@ -293,6 +293,12 @@ Prepared stable-signing setup was opened in the Mac's Terminal so OS Keychain
 authorization can occur in a GUI session. Waiting for the user's result. No
 private signing key or password was added to the repository.
 
+## Dedicated Video feed tab and Mac capture recovery
+
+Added a dedicated Video feed tab for viewing physical or virtual displays; Displays retains local sharing/layout/provider controls. Computer cards open the viewer tab, the connected route is preferred over discovery order, and the viewer prefills an available peer address. Native UI checks now navigate tabs by name where their indexes changed.
+
+Live Linux viewer checks initially connected but presented no frames from the Mac despite Screen Recording being granted; reopening and waking the Mac did not resolve this. Switched VideoToolbox from the optional low-latency rate-control mode to the standard hardware-accelerated real-time path with a one-frame delay bound. Rebuilt, signed, installed and reopened the Mac app. The installed Linux `--video-check 192.168.50.2` then passed: four encrypted frames decoded/drawn, source 3872×2420, viewport 774×484, from the single real display. Native Linux `--ui-check`, frontend tests 2/2, production builds and format/diff checks passed. This verifies playback, not sustained throughput or physical presentation latency.
+
 ## Display viewer shortcut follow-up
 
 Added View display actions to saved and nearby computer cards, opening Displays and starting the real viewer with the discovered address. Viewer address state survives tab navigation. README and inline instructions explain sharing and viewing separately.

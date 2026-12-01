@@ -265,7 +265,7 @@ fn main() {
                             }
                             if (!document.querySelector('.session-actions')) throw Error('Engine-backed connection screen did not load');
                             if (window.__PRECY_VIDEO_CHECK_HOST__) {
-                                document.querySelectorAll('nav button')[1].click();
+                                [...document.querySelectorAll('nav button')].find(button => button.textContent === 'Video feed').click();
                                 await wait(200);
                                 const input=document.querySelector('input[aria-label="Remote computer address"]');
                                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,window.__PRECY_VIDEO_CHECK_HOST__);
@@ -290,14 +290,14 @@ fn main() {
                                 await window.__TAURI_INTERNALS__.invoke('ui_check_result',{passed:true,message:'Encrypted remote video decoded and drawn: '+JSON.stringify(rendered)});
                                 return;
                             }
-                            for (const name of ['Displays', 'Files', 'Settings', 'Computers']) {
+                            for (const name of ['Displays', 'Video feed', 'Files', 'Settings', 'Computers']) {
                                 const button = [...document.querySelectorAll('nav button')].find(button => button.textContent === name);
                                 if (!button) throw Error('Missing navigation: ' + name);
                                 button.click();
                                 await wait(100);
                                 if (document.querySelector('h1')?.textContent !== name) throw Error('Navigation failed: ' + name);
                             }
-                            document.querySelectorAll('nav button')[3].click();
+                            [...document.querySelectorAll('nav button')].find(button => button.textContent === 'Settings').click();
                             await wait(100);
                             const original = await window.__TAURI_INTERNALS__.invoke('control', {command:'status', arguments:{}});
                             if (!original.running) {

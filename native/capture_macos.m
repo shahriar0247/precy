@@ -89,13 +89,10 @@ static void precy_encoded(void *context, void *frame, OSStatus status, VTEncodeI
             if (!self.width || !self.height || self.width > 8192 || self.height > 8192) {
                 [self fail:@"Display resolution is unsupported by this capture pipeline."]; return;
             }
-            NSDictionary *spec = @{(__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:@YES,
-                (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl:@YES};
+            // Use the stable real-time encoder path. Low-latency rate control
+            // can accept this display mode while never producing output.
+            NSDictionary *spec = @{(__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:@YES};
             OSStatus result = VTCompressionSessionCreate(kCFAllocatorDefault, self.width, self.height, kCMVideoCodecType_H264, (__bridge CFDictionaryRef)spec, NULL, NULL, precy_encoded, (__bridge void *)self, &_encoder);
-            if (result != noErr) {
-                spec = @{(__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder:@YES};
-                result = VTCompressionSessionCreate(kCFAllocatorDefault,self.width,self.height,kCMVideoCodecType_H264,(__bridge CFDictionaryRef)spec,NULL,NULL,precy_encoded,(__bridge void *)self,&_encoder);
-            }
             if (result != noErr) { [self fail:@"VideoToolbox could not create an H.264 encoder for this display."]; return; }
             if (VTSessionSetProperty(self.encoder,kVTCompressionPropertyKey_RealTime,kCFBooleanTrue) != noErr ||
                 VTSessionSetProperty(self.encoder,kVTCompressionPropertyKey_AllowFrameReordering,kCFBooleanFalse) != noErr ||
@@ -106,7 +103,7 @@ static void precy_encoded(void *context, void *frame, OSStatus status, VTEncodeI
             }
             // These are optional encoder hints. Periodic forced IDRs below do
             // not depend on GOP-property support in low-latency rate control.
-            VTSessionSetProperty(self.encoder,kVTCompressionPropertyKey_MaxFrameDelayCount,(__bridge CFNumberRef)@0);
+            VTSessionSetProperty(self.encoder,kVTCompressionPropertyKey_MaxFrameDelayCount,(__bridge CFNumberRef)@1);
             VTSessionSetProperty(self.encoder,kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,kCFBooleanTrue);
             CFTypeRef accelerated = NULL;
             VTSessionCopyProperty(self.encoder,kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,NULL,&accelerated);

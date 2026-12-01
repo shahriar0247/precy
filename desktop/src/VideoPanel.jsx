@@ -237,7 +237,7 @@ function Viewer({ report, host }) {
   );
 }
 
-export default function VideoPanel({ state, act, busy, host, setHost }) {
+export default function VideoPanel({ state, act, busy, host, setHost, mode }) {
   const [fps, setFps] = useState(60);
   const [bitrate, setBitrate] = useState(60);
   const [virtualDisplay, setVirtualDisplay] = useState(false);
@@ -246,6 +246,15 @@ export default function VideoPanel({ state, act, busy, host, setHost }) {
   const [virtualHeight, setVirtualHeight] = useState(1080);
   const [error, setError] = useState("");
   const video = state.video;
+  useEffect(() => {
+    if (!host) {
+      const connected = state.connections?.find((peer) => peer.online);
+      const address =
+        connected?.address?.replace(/:\d+$/, "") ||
+        state.discovered?.[0]?.addresses?.[0];
+      if (address) setHost(address);
+    }
+  }, [host, setHost, state.connections, state.discovered]);
   useEffect(() => {
     if (video?.view?.error) setError(video.view.error);
   }, [video?.view?.error]);
@@ -259,217 +268,238 @@ export default function VideoPanel({ state, act, busy, host, setHost }) {
   ].includes(video.view.state);
   return (
     <section className="card">
-      <h2>Display streaming</h2>
+      <h2>{mode === "view" ? "Video feed" : "Display streaming"}</h2>
       <p>
-        Share this display or view another computer. Both computers must use the
-        same pairing key. Sharing requires Screen Recording permission on macOS.
-        Input sharing remains a separate session.
+        Stream a real display or an optional virtual display. Both computers
+        must use the same pairing key. Sharing requires Screen Recording
+        permission on macOS. Input sharing remains a separate session.
       </p>
       <p>
         To watch a shared display here, choose View display on its computer
-        card, or enter the sharing computer’s address below. Enable sharing in
-        Precy on the other computer first. Stop viewing leaves input sharing
-        running.
+        card, or open Video feed and enter the sharing computer’s address.
+        Enable sharing in Precy on the other computer first. Stop viewing leaves
+        input sharing running.
       </p>
-      {video.error && <p role="alert">{video.error}</p>}
-      {video.capabilities?.error && (
-        <p role="alert">{video.capabilities.error}</p>
-      )}
-      {video.capabilities?.screen_recording === false && (
-        <p role="alert">
-          Screen Recording access is not granted. Use the permission control
-          below, then reopen Precy if macOS requests it.
-        </p>
-      )}
-      {video.capabilities?.monitor === false && (
-        <p role="alert">
-          The desktop portal currently reports no monitor capture support. Check
-          its compositor backend; after a backend crash, the user portal may
-          need a restart.
-        </p>
-      )}
-      <div className="add-computer">
-        {video.displays?.length > 0 && (
-          <label>
-            Display to share
-            <Dropdown
-              aria-label="Capture display"
-              value={displayId}
-              disabled={sharing}
-              onChange={(event) => setDisplayId(event.target.value)}
-            >
-              <option value="0">Primary display</option>
-              {video.displays.map((display) => (
-                <option key={display.id} value={String(display.id)}>
-                  Display {display.id} · {display.width} × {display.height}
-                </option>
-              ))}
-            </Dropdown>
-          </label>
-        )}
-        <label>
-          Target frame rate
-          <input
-            type="number"
-            min="1"
-            max="144"
-            value={fps}
-            disabled={sharing}
-            onChange={(event) => setFps(Number(event.target.value))}
-          />
-        </label>
-        <label>
-          Bitrate · Mbps
-          <input
-            type="number"
-            min="1"
-            max="500"
-            value={bitrate}
-            disabled={sharing}
-            onChange={(event) => setBitrate(Number(event.target.value))}
-          />
-        </label>
-        <button
-          disabled={busy || (!sharing && !video.capture_supported)}
-          onClick={() =>
-            act(sharing ? "video_stop_share" : "video_share", {
-              fps,
-              bitrate: Math.round(bitrate * 1000000),
-              display: virtualDisplay ? 4294967295 : Number(displayId),
-            })
-          }
-        >
-          {sharing ? "Stop sharing display" : "Share this display"}
-        </button>
-      </div>
-      <p>
-        {video.capture_backend} · {video.share.state}
-        {video.share.hardware_encoder !== undefined &&
-          ` · ${video.share.hardware_encoder ? "Hardware" : "Software"} encoder`}
-      </p>
-      {video.capture_backend?.includes("ScreenCaptureKit") && (
-        <button onClick={() => act("request_screen_permission")}>
-          Check or request Screen Recording access
-        </button>
-      )}
-      {video.capture_backend?.includes("PipeWire") && (
-        <div>
-          <label>
-            <input
-              type="checkbox"
-              checked={virtualDisplay}
-              disabled={
-                sharing || video.capabilities?.virtual_monitor === false
+      {mode !== "view" && (
+        <>
+          {video.error && <p role="alert">{video.error}</p>}
+          {video.capabilities?.error && (
+            <p role="alert">{video.capabilities.error}</p>
+          )}
+          {video.capabilities?.screen_recording === false && (
+            <p role="alert">
+              Screen Recording access is not granted. Use the permission control
+              below, then reopen Precy if macOS requests it.
+            </p>
+          )}
+          {video.capabilities?.monitor === false && (
+            <p role="alert">
+              The desktop portal currently reports no monitor capture support.
+              Check its compositor backend; after a backend crash, the user
+              portal may need a restart.
+            </p>
+          )}
+          <div className="add-computer">
+            {video.displays?.length > 0 && (
+              <label>
+                Display to share
+                <Dropdown
+                  aria-label="Capture display"
+                  value={displayId}
+                  disabled={sharing}
+                  onChange={(event) => setDisplayId(event.target.value)}
+                >
+                  <option value="0">Primary display</option>
+                  {video.displays.map((display) => (
+                    <option key={display.id} value={String(display.id)}>
+                      Display {display.id} · {display.width} × {display.height}
+                    </option>
+                  ))}
+                </Dropdown>
+              </label>
+            )}
+            <label>
+              Target frame rate
+              <input
+                type="number"
+                min="1"
+                max="144"
+                value={fps}
+                disabled={sharing}
+                onChange={(event) => setFps(Number(event.target.value))}
+              />
+            </label>
+            <label>
+              Bitrate · Mbps
+              <input
+                type="number"
+                min="1"
+                max="500"
+                value={bitrate}
+                disabled={sharing}
+                onChange={(event) => setBitrate(Number(event.target.value))}
+              />
+            </label>
+            <button
+              disabled={busy || (!sharing && !video.capture_supported)}
+              onClick={() =>
+                act(sharing ? "video_stop_share" : "video_share", {
+                  fps,
+                  bitrate: Math.round(bitrate * 1000000),
+                  display: virtualDisplay ? 4294967295 : Number(displayId),
+                })
               }
-              onChange={(event) => setVirtualDisplay(event.target.checked)}
-            />
-            Create a virtual monitor through the desktop portal
-          </label>
+            >
+              {sharing ? "Stop sharing display" : "Share this display"}
+            </button>
+          </div>
           <p>
-            The desktop portal asks you to choose a display when a viewer
-            connects. Virtual monitors require compositor support; an
-            unsupported request reports an error. Stopping sharing closes the
-            portal session and removes its virtual monitor.
+            {video.capture_backend} · {video.share.state}
+            {video.share.hardware_encoder !== undefined &&
+              ` · ${video.share.hardware_encoder ? "Hardware" : "Software"} encoder`}
           </p>
-        </div>
+          {video.capture_backend?.includes("ScreenCaptureKit") && (
+            <button onClick={() => act("request_screen_permission")}>
+              Check or request Screen Recording access
+            </button>
+          )}
+          {video.capture_backend?.includes("PipeWire") && (
+            <div>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={virtualDisplay}
+                  disabled={
+                    sharing || video.capabilities?.virtual_monitor === false
+                  }
+                  onChange={(event) => setVirtualDisplay(event.target.checked)}
+                />
+                Create a virtual monitor through the desktop portal
+              </label>
+              <p>
+                The desktop portal asks you to choose a display when a viewer
+                connects. Virtual monitors require compositor support; an
+                unsupported request reports an error. Stopping sharing closes
+                the portal session and removes its virtual monitor.
+              </p>
+            </div>
+          )}
+          {!video.capture_supported && (
+            <p>
+              Native capture is unavailable in this platform build. Viewing
+              remains available where the system webview supports H.264
+              WebCodecs.
+            </p>
+          )}
+          {video.share.frames > 0 && (
+            <p>
+              {video.share.width} × {video.share.height} ·{" "}
+              {video.share.changed_frames_fps?.toFixed(1)} changed frames/s ·{" "}
+              {video.share.average_encode_ms?.toFixed(2)} ms average encode ·{" "}
+              {video.share.encoded_mbps?.toFixed(1)} Mbps. Static screens
+              produce fewer changed frames. A requested 144 fps is a target,
+              subject to display and encoder limits.
+            </p>
+          )}
+          {video.share.last_error && (
+            <p role="alert">{video.share.last_error}</p>
+          )}
+        </>
       )}
-      {!video.capture_supported && (
-        <p>
-          Native capture is unavailable in this platform build. Viewing remains
-          available where the system webview supports H.264 WebCodecs.
-        </p>
+      {mode !== "share" && (
+        <>
+          <div className="add-computer">
+            <label>
+              Remote computer address
+              <input
+                aria-label="Remote computer address"
+                value={host}
+                disabled={viewing}
+                onChange={(event) => setHost(event.target.value)}
+                placeholder="192.168.50.2"
+              />
+            </label>
+            <button
+              disabled={busy || (!viewing && !host.trim())}
+              onClick={() => {
+                setError("");
+                act(viewing ? "video_stop_view" : "video_view", {
+                  host: host.trim(),
+                });
+              }}
+            >
+              {viewing ? "Stop viewing" : "View display"}
+            </button>
+          </div>
+          <p>
+            {video.view.state} {video.view.message}
+          </p>
+          {video.view.last_error && (
+            <p role="status">
+              {video.view.last_error} · Retrying automatically
+            </p>
+          )}
+          {(error || video.view.error) && (
+            <p role="alert" className="video-error">
+              {error || video.view.error}
+            </p>
+          )}
+          {viewing && <Viewer report={setError} host={host.trim()} />}
+        </>
       )}
-      {video.share.frames > 0 && (
-        <p>
-          {video.share.width} × {video.share.height} ·{" "}
-          {video.share.changed_frames_fps?.toFixed(1)} changed frames/s ·{" "}
-          {video.share.average_encode_ms?.toFixed(2)} ms average encode ·{" "}
-          {video.share.encoded_mbps?.toFixed(1)} Mbps. Static screens produce
-          fewer changed frames. A requested 144 fps is a target, subject to
-          display and encoder limits.
-        </p>
-      )}
-      {video.share.last_error && <p role="alert">{video.share.last_error}</p>}
-      <div className="add-computer">
-        <label>
-          Remote computer address
-          <input
-            aria-label="Remote computer address"
-            value={host}
-            disabled={viewing}
-            onChange={(event) => setHost(event.target.value)}
-            placeholder="192.168.50.2"
-          />
-        </label>
-        <button
-          disabled={busy || (!viewing && !host.trim())}
-          onClick={() => {
-            setError("");
-            act(viewing ? "video_stop_view" : "video_view", {
-              host: host.trim(),
-            });
-          }}
-        >
-          {viewing ? "Stop viewing" : "View display"}
-        </button>
-      </div>
-      <p>
-        {video.view.state} {video.view.message}
-      </p>
-      {video.view.last_error && (
-        <p role="status">{video.view.last_error} · Retrying automatically</p>
-      )}
-      {(error || video.view.error) && (
-        <p role="alert" className="video-error">
-          {error || video.view.error}
-        </p>
-      )}
-      {viewing && <Viewer report={setError} host={host.trim()} />}
-      <h3>Virtual display</h3>
-      <p>{state.virtual_display?.message}</p>
-      {state.virtual_display?.error && (
-        <p role="alert">{state.virtual_display.error}</p>
-      )}
-      {state.virtual_display?.provider_installed && (
-        <div className="add-computer">
-          <label>
-            {state.platform === "macos" ? "Logical width" : "Width"}
-            <input
-              type="number"
-              min="320"
-              max="8192"
-              value={virtualWidth}
-              disabled={Boolean(state.virtual_display.active)}
-              onChange={(event) => setVirtualWidth(Number(event.target.value))}
-            />
-          </label>
-          <label>
-            {state.platform === "macos" ? "Logical height" : "Height"}
-            <input
-              type="number"
-              min="200"
-              max="8192"
-              value={virtualHeight}
-              disabled={Boolean(state.virtual_display.active)}
-              onChange={(event) => setVirtualHeight(Number(event.target.value))}
-            />
-          </label>
-          <button
-            disabled={busy}
-            onClick={() =>
-              act(
-                state.virtual_display.active
-                  ? "virtual_display_remove"
-                  : "virtual_display_create",
-                { width: virtualWidth, height: virtualHeight, fps },
-              )
-            }
-          >
-            {state.virtual_display.active
-              ? "Remove Precy virtual display"
-              : "Create virtual display"}
-          </button>
-        </div>
+      {mode !== "view" && (
+        <>
+          <h3>Virtual display</h3>
+          <p>{state.virtual_display?.message}</p>
+          {state.virtual_display?.error && (
+            <p role="alert">{state.virtual_display.error}</p>
+          )}
+          {state.virtual_display?.provider_installed && (
+            <div className="add-computer">
+              <label>
+                {state.platform === "macos" ? "Logical width" : "Width"}
+                <input
+                  type="number"
+                  min="320"
+                  max="8192"
+                  value={virtualWidth}
+                  disabled={Boolean(state.virtual_display.active)}
+                  onChange={(event) =>
+                    setVirtualWidth(Number(event.target.value))
+                  }
+                />
+              </label>
+              <label>
+                {state.platform === "macos" ? "Logical height" : "Height"}
+                <input
+                  type="number"
+                  min="200"
+                  max="8192"
+                  value={virtualHeight}
+                  disabled={Boolean(state.virtual_display.active)}
+                  onChange={(event) =>
+                    setVirtualHeight(Number(event.target.value))
+                  }
+                />
+              </label>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  act(
+                    state.virtual_display.active
+                      ? "virtual_display_remove"
+                      : "virtual_display_create",
+                    { width: virtualWidth, height: virtualHeight, fps },
+                  )
+                }
+              >
+                {state.virtual_display.active
+                  ? "Remove Precy virtual display"
+                  : "Create virtual display"}
+              </button>
+            </div>
+          )}
+        </>
       )}
     </section>
   );

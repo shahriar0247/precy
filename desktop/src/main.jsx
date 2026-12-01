@@ -206,7 +206,7 @@ function App() {
       (view && !videoWasActive.current.view) ||
       (share && !videoWasActive.current.share)
     )
-      setPage("Displays");
+      setPage(view ? "Video feed" : "Displays");
     videoWasActive.current = { view, share };
   }, [state?.video?.view?.state, state?.video?.share?.state]);
   useEffect(() => {
@@ -338,15 +338,17 @@ function App() {
         </div>
         <div className="nav-label">YOUR WORKSPACE</div>
         <nav>
-          {["Computers", "Displays", "Files", "Settings"].map((item) => (
-            <button
-              className={page === item ? "selected" : ""}
-              onClick={() => setPage(item)}
-              key={item}
-            >
-              {item}
-            </button>
-          ))}
+          {["Computers", "Displays", "Video feed", "Files", "Settings"].map(
+            (item) => (
+              <button
+                className={page === item ? "selected" : ""}
+                onClick={() => setPage(item)}
+                key={item}
+              >
+                {item}
+              </button>
+            ),
+          )}
         </nav>
         <div className="sidebar-bottom">
           <span className={state ? "dot good" : "dot"} />
@@ -465,9 +467,15 @@ function App() {
                       const discovered = state.discovered?.find(
                         (peer) => peer.hostname === screen.name,
                       );
-                      const host = discovered?.addresses?.[0] || screen.name;
+                      const connection = state.connections?.find(
+                        (peer) => peer.name === screen.name,
+                      );
+                      const host =
+                        connection?.address?.replace(/:\d+$/, "") ||
+                        discovered?.addresses?.[0] ||
+                        screen.name;
                       setVideoHost(host);
-                      setPage("Displays");
+                      setPage("Video feed");
                       act("video_view", { host });
                     }}
                   >
@@ -533,7 +541,7 @@ function App() {
                         onClick={() => {
                           const host = peer.addresses[0];
                           setVideoHost(host);
-                          setPage("Displays");
+                          setPage("Video feed");
                           act("video_view", { host });
                         }}
                       >
@@ -637,6 +645,7 @@ function App() {
               </button>
             </section>
             <VideoPanel
+              mode="share"
               state={state}
               act={act}
               busy={busy}
@@ -644,6 +653,16 @@ function App() {
               setHost={setVideoHost}
             />
           </>
+        )}
+        {state && page === "Video feed" && (
+          <VideoPanel
+            mode="view"
+            state={state}
+            act={act}
+            busy={busy}
+            host={videoHost}
+            setHost={setVideoHost}
+          />
         )}
         {state && page === "Files" && (
           <div>
