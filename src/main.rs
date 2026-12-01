@@ -114,12 +114,12 @@ struct App {
 }
 
 impl App {
-    fn new(config: Config, role: Role, autostart: bool) -> Self {
+    fn new(config: Config, role: Role, autostart: bool, context: egui::Context) -> Self {
         let discovery = ServiceDaemon::new().ok().and_then(|mdns| {
             let events = mdns.browse(wire::DISCOVERY).ok()?;
             Some((mdns, events))
         });
-        let tray_actions = std::sync::Arc::new(tray::Actions::default());
+        let tray_actions = std::sync::Arc::new(tray::Actions::new(context));
         let tray = tray::Tray::start(tray_actions.clone())
             .map_err(|error| {
                 eprintln!("Precy: system tray unavailable: {error}");
@@ -535,12 +535,12 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         use std::sync::atomic::Ordering;
-        if self.tray_actions.quit.swap(false, Ordering::Relaxed) {
+        if self.tray_actions.quit.swap(false, Ordering::Acquire) {
             self.worker = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        if self.tray_actions.show.swap(false, Ordering::Relaxed) {
+        if self.tray_actions.show.swap(false, Ordering::Acquire) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
@@ -788,7 +788,12 @@ fn run() -> Result<(), String> {
         options,
         Box::new(move |creation| {
             creation.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(App::new(config, role, autostart)))
+            Ok(Box::new(App::new(
+                config,
+                role,
+                autostart,
+                creation.egui_ctx.clone(),
+            )))
         }),
     )
     .map_err(|error| error.to_string())

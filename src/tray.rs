@@ -6,10 +6,26 @@ use std::sync::{
 pub const SIZE: u32 = 128;
 pub const RGBA: &[u8] = include_bytes!("../assets/precy.rgba");
 
-#[derive(Default)]
 pub struct Actions {
     pub show: AtomicBool,
     pub quit: AtomicBool,
+    context: eframe::egui::Context,
+}
+
+impl Actions {
+    pub fn new(context: eframe::egui::Context) -> Self {
+        Self {
+            show: AtomicBool::new(false),
+            quit: AtomicBool::new(false),
+            context,
+        }
+    }
+
+    fn request(&self, quit: bool) {
+        let flag = if quit { &self.quit } else { &self.show };
+        flag.store(true, Ordering::Release);
+        self.context.request_repaint();
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -38,20 +54,20 @@ impl ksni::Tray for LinuxTray {
         }]
     }
     fn activate(&mut self, _: i32, _: i32) {
-        self.0.show.store(true, Ordering::Relaxed);
+        self.0.request(false);
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
         vec![
             StandardItem {
                 label: "Open Precy".into(),
-                activate: Box::new(|tray: &mut Self| tray.0.show.store(true, Ordering::Relaxed)),
+                activate: Box::new(|tray: &mut Self| tray.0.request(false)),
                 ..Default::default()
             }
             .into(),
             StandardItem {
                 label: "Quit Precy".into(),
-                activate: Box::new(|tray: &mut Self| tray.0.quit.store(true, Ordering::Relaxed)),
+                activate: Box::new(|tray: &mut Self| tray.0.request(true)),
                 ..Default::default()
             }
             .into(),
@@ -98,8 +114,8 @@ impl Tray {
             .with_icon(Icon::from_rgba(RGBA.to_vec(), SIZE, SIZE)?)
             .build()?;
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| match event.id().0.as_str() {
-            "show" => actions.show.store(true, Ordering::Relaxed),
-            "quit" => actions.quit.store(true, Ordering::Relaxed),
+            "show" => actions.request(false),
+            "quit" => actions.request(true),
             _ => {}
         }));
         Ok(Self { _icon: icon })
