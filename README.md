@@ -15,6 +15,8 @@ Scroll to zoom the diagram, middle-drag to pan, or use **Reset view** to recente
 
 Run `cargo build --locked --release`. On Linux, the X11 backend needs the X11, XInput, XRecord/Xtst, and libevdev development libraries. On macOS, run `scripts/install-macos.sh` to build and install the app in `~/Applications`.
 
+On Linux, run `sh scripts/install-linux.sh` to install the binary and application launcher locally. The tray menu is available on macOS, Windows, and Linux desktops that support StatusNotifierItem. Closing the window or choosing **Quit Precy** stops the session and closes Precy.
+
 - `precy` opens the role chooser.
 - `precy --client` starts the client and advertises it via mDNS. Use `--port PORT` to override the default UDP port of 42427.
 - `precy --host` starts the host with its saved layout.

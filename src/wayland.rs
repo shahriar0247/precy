@@ -35,7 +35,10 @@ async fn run(
     let portal = InputCapture::new().await?;
     let options = CreateSessionOptions::default()
         .set_capabilities(Capabilities::KEYBOARD | Capabilities::POINTER);
-    let (session, _) = portal.create_session(None, options).await?;
+    let (session, _) = tokio::select! {
+        result = portal.create_session(None, options) => result?,
+        _ = stopped(&stop) => return Ok(()),
+    };
     let session_path: String = serde_json::from_value(serde_json::to_value(&session)?)?;
     let capture = async {
         let zones = portal
@@ -175,12 +178,14 @@ async fn run(
     };
     let result = tokio::select! {
         result = capture => result,
-        _ = async {
-            while !stop.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        } => Ok(()),
+        _ = stopped(&stop) => Ok(()),
     };
-    let _ = session.close().await;
+    let _ = tokio::time::timeout(Duration::from_millis(500), session.close()).await;
     result
+}
+
+async fn stopped(stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }

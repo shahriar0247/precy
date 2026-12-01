@@ -433,3 +433,7 @@ pub use crate::linux::keycodes::{key_from_code as x11_key, code_from_key as x11_
 
 #[cfg(target_os = "linux")]
 pub use crate::linux::grab::grab_while;
+#[cfg(all(feature = "unstable_grab", target_os = "macos"))]
+pub use crate::macos::grab_while;
+#[cfg(all(feature = "unstable_grab", target_os = "windows"))]
+pub use crate::windows::grab_while;

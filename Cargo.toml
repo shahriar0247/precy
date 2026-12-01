@@ -17,10 +17,14 @@ hex = "0.4"
 rdev = { version = "0.5.3", features = ["serialize", "unstable_grab"] }
 enigo = "0.6"
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tray-icon = { version = "0.25", default-features = false }
+
 [patch.crates-io]
 rdev = { path = "vendor/rdev" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
 enigo = { version = "0.6", features = ["libei_smol"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "input_capture"] }
 reis = { version = "0.7", features = ["tokio"] }

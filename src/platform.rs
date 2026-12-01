@@ -100,15 +100,9 @@ pub fn grab(
     callback: impl Fn(rdev::Event) -> Option<rdev::Event> + 'static,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
     let result = rdev::grab_while(callback, || {
         !stop.load(std::sync::atomic::Ordering::Relaxed)
     });
-    #[cfg(not(target_os = "linux"))]
-    let result = {
-        let _ = stop;
-        rdev::grab(callback)
-    };
     result.map_err(|error| format!("{error:?}"))
 }
 
@@ -228,8 +222,25 @@ impl Injector {
                     } else {
                         Direction::Release
                     };
-                    if let Some(code) = rdev::mac_keycode(key) {
-                        let _ = mouse.raw(code, direction);
+                    // Linux sends these media keys as XKB codes (evdev + 8).
+                    // Posting those numbers as macOS raw keys produces unrelated input.
+                    let media = match key {
+                        rdev::Key::Unknown(121) => Some(enigo::Key::VolumeMute),
+                        rdev::Key::Unknown(122) => Some(enigo::Key::VolumeDown),
+                        rdev::Key::Unknown(123) => Some(enigo::Key::VolumeUp),
+                        rdev::Key::Unknown(171) => Some(enigo::Key::MediaNextTrack),
+                        rdev::Key::Unknown(172) => Some(enigo::Key::MediaPlayPause),
+                        rdev::Key::Unknown(173) => Some(enigo::Key::MediaPrevTrack),
+                        rdev::Key::Unknown(232) => Some(enigo::Key::BrightnessDown),
+                        rdev::Key::Unknown(233) => Some(enigo::Key::BrightnessUp),
+                        _ => None,
+                    };
+                    if let Some(media) = media {
+                        let _ = mouse.key(media, direction);
+                    } else if !matches!(key, rdev::Key::Unknown(_)) {
+                        if let Some(code) = rdev::mac_keycode(key) {
+                            let _ = mouse.raw(code, direction);
+                        }
                     }
                 }
                 #[cfg(target_os = "linux")]

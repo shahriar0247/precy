@@ -11,6 +11,14 @@ static mut GLOBAL_CALLBACK: Option<Box<dyn FnMut(Event) -> Option<Event>>> = Non
 #[link(name = "Cocoa", kind = "framework")]
 extern "C" {}
 
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFRunLoopDefaultMode: CFRunLoopMode;
+    fn CFRunLoopRunInMode(mode: CFRunLoopMode, seconds: f64, return_after_source: u8) -> i32;
+    fn CFRunLoopRemoveSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFRunLoopMode);
+    fn CFRelease(value: *const c_void);
+}
+
 unsafe extern "C" fn raw_callback(
     _proxy: CGEventTapProxy,
     _type: CGEventType,
@@ -36,6 +44,13 @@ pub fn grab<T>(callback: T) -> Result<(), GrabError>
 where
     T: FnMut(Event) -> Option<Event> + 'static,
 {
+    grab_while(callback, || true)
+}
+
+pub fn grab_while<T>(callback: T, running: impl Fn() -> bool) -> Result<(), GrabError>
+where
+    T: FnMut(Event) -> Option<Event> + 'static,
+{
     unsafe {
         GLOBAL_CALLBACK = Some(Box::new(callback));
         let _pool = NSAutoreleasePool::new(nil);
@@ -48,10 +63,13 @@ where
             nil,
         );
         if tap.is_null() {
+            GLOBAL_CALLBACK = None;
             return Err(GrabError::EventTapError);
         }
         let _loop = CFMachPortCreateRunLoopSource(nil, tap, 0);
         if _loop.is_null() {
+            CFRelease(tap);
+            GLOBAL_CALLBACK = None;
             return Err(GrabError::LoopSourceError);
         }
 
@@ -59,7 +77,14 @@ where
         CFRunLoopAddSource(current_loop, _loop, kCFRunLoopCommonModes);
 
         CGEventTapEnable(tap, true);
-        CFRunLoopRun();
+        while running() {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0);
+        }
+        CGEventTapEnable(tap, false);
+        CFRunLoopRemoveSource(current_loop, _loop, kCFRunLoopCommonModes);
+        CFRelease(_loop.cast());
+        CFRelease(tap);
+        GLOBAL_CALLBACK = None;
     }
     Ok(())
 }

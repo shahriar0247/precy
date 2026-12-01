@@ -30,6 +30,11 @@ macro_rules! convert_keys {
                 $(
                     EV_KEY::$ev_key => Some(Key::$rdev_key),
                 )*
+                EV_KEY::KEY_MUTE | EV_KEY::KEY_VOLUMEDOWN | EV_KEY::KEY_VOLUMEUP
+                | EV_KEY::KEY_PLAYPAUSE | EV_KEY::KEY_NEXTSONG | EV_KEY::KEY_PREVIOUSSONG
+                | EV_KEY::KEY_BRIGHTNESSDOWN | EV_KEY::KEY_BRIGHTNESSUP => {
+                    Some(Key::Unknown(key.clone() as u32 + 8))
+                }
                 _ => None,
             }
         }

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Precy
+Comment=Share a keyboard and mouse across computers
+Exec="@EXEC@"
+Icon=app.precy.kvm
+StartupWMClass=app.precy.kvm
+Categories=Utility;
+Terminal=false

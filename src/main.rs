@@ -1,6 +1,7 @@
 mod engine;
 mod layout;
 mod platform;
+mod tray;
 mod wire;
 
 use eframe::egui::{self, Color32, Frame, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -75,7 +76,7 @@ impl Config {
 #[derive(Clone)]
 struct Discovered {
     hostname: String,
-    address: String,
+    addresses: Vec<String>,
     port: u16,
     width: f64,
     height: f64,
@@ -104,6 +105,8 @@ struct App {
     notice: String,
     prompt: bool,
     restart_after: Option<std::time::Instant>,
+    tray_actions: std::sync::Arc<tray::Actions>,
+    _tray: Option<tray::Tray>,
 }
 
 impl App {
@@ -112,6 +115,12 @@ impl App {
             let events = mdns.browse(wire::DISCOVERY).ok()?;
             Some((mdns, events))
         });
+        let tray_actions = std::sync::Arc::new(tray::Actions::default());
+        let tray = tray::Tray::start(tray_actions.clone())
+            .map_err(|error| {
+                eprintln!("Precy: system tray unavailable: {error}");
+            })
+            .ok();
         let mut app = Self {
             role,
             config,
@@ -128,6 +137,8 @@ impl App {
             notice: String::new(),
             prompt: true,
             restart_after: None,
+            tray_actions,
+            _tray: tray,
         };
         if autostart {
             app.start();
@@ -168,8 +179,8 @@ impl App {
                                         label.eq_ignore_ascii_case(&screen.name)
                                     })
                             })
-                            .map(|item| item.address.clone())
-                            .unwrap_or_else(|| screen.name.clone());
+                            .map(|item| item.addresses.clone())
+                            .unwrap_or_default();
                         (screen, address)
                     })
                     .collect();
@@ -211,11 +222,7 @@ impl App {
     fn choices(&mut self, ui: &mut egui::Ui) {
         ui.add_space(55.0);
         ui.vertical_centered(|ui| {
-            ui.heading(
-                RichText::new("One keyboard. One mouse.")
-                    .size(38.0)
-                    .color(INK),
-            );
+            ui.heading(RichText::new("Set up Precy").size(38.0).color(INK));
             ui.label(
                 RichText::new("Share input across computers on your local network.")
                     .size(16.0)
@@ -367,6 +374,33 @@ impl App {
         }
     }
     fn host_ui(&mut self, ui: &mut egui::Ui, editable: bool) {
+        ui.heading("Computers");
+        if let Some(worker) = &self.worker {
+            for peer in worker.connections.lock().unwrap().iter() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if peer.online { "Connected" } else { "Offline" }).color(
+                            if peer.online {
+                                ACCENT
+                            } else {
+                                Color32::LIGHT_RED
+                            },
+                        ),
+                    );
+                    ui.strong(peer.name.trim_end_matches('.'));
+                    if let Some(address) = peer.address {
+                        ui.label(RichText::new(address.to_string()).color(MUTED));
+                    } else {
+                        ui.label("Hostname could not be resolved");
+                    }
+                });
+            }
+        } else if self.config.screens.is_empty() {
+            ui.label("Start Precy in Client mode on the other computer, then add it below.");
+        } else {
+            ui.label("Start the host to connect to your saved computers.");
+        }
+        ui.add_space(8.0);
         ui.heading("Monitor layout");
         ui.label(
             RichText::new("Drag a client to an edge. Scroll to zoom. Middle-drag to pan.")
@@ -470,7 +504,25 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.worker = None;
+        if let Some((discovery, _)) = self.discovery.take() {
+            let _ = discovery.shutdown();
+        }
+        self._tray = None;
+    }
+
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        use std::sync::atomic::Ordering;
+        if self.tray_actions.quit.swap(false, Ordering::Relaxed) {
+            self.worker = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.tray_actions.show.swap(false, Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         if self.prompt {
             self.prompt = false;
             self.permission = platform::permissions(true);
@@ -486,7 +538,13 @@ impl eframe::App for App {
             while let Ok(event) = events.try_recv() {
                 match event {
                     ServiceEvent::ServiceResolved(info) => {
-                        if let Some(address) = info.get_addresses_v4().iter().next() {
+                        let mut addresses: Vec<_> = info
+                            .get_addresses_v4()
+                            .into_iter()
+                            .map(|address| address.to_string())
+                            .collect();
+                        addresses.sort();
+                        if !addresses.is_empty() {
                             let measure = |name, default| {
                                 info.get_property_val_str(name)
                                     .and_then(|v| v.parse::<u32>().ok())
@@ -497,7 +555,7 @@ impl eframe::App for App {
                                 info.get_fullname().to_owned(),
                                 Discovered {
                                     hostname: info.get_hostname().to_owned(),
-                                    address: address.to_string(),
+                                    addresses,
                                     port: info.get_port(),
                                     width: measure("w", 1920),
                                     height: measure("h", 1080),
@@ -615,8 +673,8 @@ impl eframe::App for App {
                 if self.role == Role::Host {
                     self.host_ui(ui, editable);
                 } else {
-                    ui.heading("Client settings");
-                    ui.label(format!("Computer name  {}", engine::hostname()));
+                    ui.heading("Receive input");
+                    ui.label(format!("This computer · {}", engine::hostname()));
                     if ui
                         .add_enabled(
                             editable,
@@ -630,7 +688,7 @@ impl eframe::App for App {
                     }
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Start the client to appear in the host’s monitor layout.")
+                        RichText::new("Use the same pairing key on both computers. Start this client, then add it to the host’s layout.")
                             .color(MUTED),
                     );
                 }
@@ -671,6 +729,12 @@ fn run() -> Result<(), String> {
     let autostart = role != Role::Choose;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("app.precy.kvm")
+            .with_icon(egui::IconData {
+                rgba: tray::RGBA.to_vec(),
+                width: tray::SIZE,
+                height: tray::SIZE,
+            })
             .with_inner_size([1000.0, 680.0])
             .with_min_inner_size([640.0, 560.0]),
         ..Default::default()

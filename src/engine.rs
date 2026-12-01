@@ -49,6 +49,14 @@ pub struct Worker {
     pub status: Arc<Mutex<String>>,
     pub stop: Arc<AtomicBool>,
     layout: Option<Arc<Mutex<Option<Vec<Screen>>>>>,
+    thread: Option<thread::JoinHandle<()>>,
+    pub connections: Arc<Mutex<Vec<Connection>>>,
+}
+
+pub struct Connection {
+    pub name: String,
+    pub address: Option<SocketAddr>,
+    pub online: bool,
 }
 impl Worker {
     fn new() -> Self {
@@ -56,6 +64,8 @@ impl Worker {
             status: Arc::new(Mutex::new("Starting…".into())),
             stop: Arc::new(AtomicBool::new(false)),
             layout: None,
+            thread: None,
+            connections: Arc::default(),
         }
     }
 }
@@ -70,21 +80,24 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 fn spawn(
     run: impl FnOnce(Arc<AtomicBool>, Arc<Mutex<String>>) -> Result<(), String> + Send + 'static,
 ) -> Worker {
-    let worker = Worker::new();
+    let mut worker = Worker::new();
     let status = worker.status.clone();
     let stop = worker.stop.clone();
-    thread::spawn(move || {
+    worker.thread = Some(thread::spawn(move || {
         if let Err(error) = run(stop, status.clone()) {
             eprintln!("Precy: {error}");
             *status.lock().unwrap() = error;
         }
-    });
+    }));
     worker
 }
 
@@ -209,6 +222,7 @@ pub fn client(port: u16, key: String) -> Worker {
 struct Peer {
     screen: Screen,
     addr: SocketAddr,
+    candidates: Vec<SocketAddr>,
     challenge: Option<Session>,
     reply: Option<Instant>,
     seq: u64,
@@ -465,11 +479,7 @@ fn capture_slot() -> &'static CaptureSlot {
     SLOT.get_or_init(|| Arc::new(Mutex::new(None)))
 }
 
-fn capture(status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
-    static RUNNING: AtomicBool = AtomicBool::new(false);
-    if RUNNING.swap(true, Ordering::AcqRel) {
-        return;
-    }
+fn capture(status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let result = platform::grab(
             |event| {
@@ -482,33 +492,43 @@ fn capture(status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
             },
             stop,
         );
-        RUNNING.store(false, Ordering::Release);
         if let Err(error) = result {
             eprintln!("Precy: Input capture failed: {error}");
             *status.lock().unwrap() = format!("Input capture failed: {error}");
         }
-    });
+    })
 }
 
-pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) -> Worker {
+pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32)) -> Worker {
     let layout = Arc::new(Mutex::new(None::<Vec<Screen>>));
     let updates = layout.clone();
+    let connections = Arc::new(Mutex::new(Vec::new()));
+    let reports = connections.clone();
     let mut worker = spawn(move |stop, status| {
         let mut wire = Wire::new(0, &secret)?;
         let mut peers = Vec::new();
         let mut unresolved = Vec::new();
-        for (screen, address) in screens {
-            let addr = (address.as_str(), screen.port)
-                .to_socket_addrs()
-                .ok()
-                .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4));
-            if let Some(addr) = addr {
+        for (screen, addresses) in screens {
+            // Try the configured endpoint first, then keep every advertised
+            // interface as a fallback until an authenticated client replies.
+            let mut candidates = Vec::new();
+            for name in std::iter::once(&screen.name).chain(&addresses) {
+                if let Ok(addrs) = (name.as_str(), screen.port).to_socket_addrs() {
+                    for addr in addrs.filter(SocketAddr::is_ipv4) {
+                        if !candidates.contains(&addr) {
+                            candidates.push(addr);
+                        }
+                    }
+                }
+            }
+            if let Some(&addr) = candidates.first() {
                 if peers.iter().any(|peer: &Peer| peer.addr == addr) {
                     continue;
                 }
                 peers.push(Peer {
                     screen,
                     addr,
+                    candidates,
                     challenge: None,
                     reply: None,
                     seq: 0,
@@ -540,7 +560,7 @@ pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) ->
         *capture_slot().lock().unwrap() = Some(host.clone());
         *status.lock().unwrap() = "Host running · Esc ×5 returns control".into();
         #[cfg(target_os = "linux")]
-        if platform::wayland() {
+        let capture_thread = if platform::wayland() {
             let (h, stop, status) = (host.clone(), stop.clone(), status.clone());
             thread::spawn(move || {
                 let result = wayland::capture(h.clone(), stop);
@@ -549,12 +569,12 @@ pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) ->
                     eprintln!("Precy: Input capture failed: {error}");
                     *status.lock().unwrap() = format!("Input capture failed: {error}");
                 }
-            });
+            })
         } else {
-            capture(status.clone(), stop.clone());
-        }
+            capture(status.clone(), stop.clone())
+        };
         #[cfg(not(target_os = "linux"))]
-        capture(status.clone(), stop.clone());
+        let capture_thread = capture(status.clone(), stop.clone());
         let mut tick = Instant::now();
         let mut ticks: u64 = 0;
         let mut reported = None;
@@ -593,7 +613,13 @@ pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) ->
                     if host != wire.session || width == 0 || height == 0 {
                         continue;
                     }
-                    let Some(peer) = h.peers.iter_mut().find(|peer| peer.addr == addr) else {
+                    let Some(peer) = h.peers.iter_mut().find(|peer| {
+                        if peer.online() {
+                            peer.addr == addr
+                        } else {
+                            peer.candidates.contains(&addr)
+                        }
+                    }) else {
                         continue;
                     };
                     if peer.challenge != Some(challenge) {
@@ -606,6 +632,7 @@ pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) ->
                         peer.seq = 0;
                     }
                     if seq > peer.seq {
+                        peer.addr = addr;
                         peer.seq = seq;
                         peer.reply = Some(Instant::now());
                         peer.size = (width, height);
@@ -637,10 +664,25 @@ pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) ->
                             },
                         );
                     } else if ticks % 100 == 0 {
-                        wire.send(peer.addr, &Packet::Hello);
+                        let attempt = (ticks / 100) as usize % peer.candidates.len();
+                        wire.send(peer.candidates[attempt], &Packet::Hello);
                     }
                 }
                 if ticks % 250 == 0 {
+                    *reports.lock().unwrap() = h
+                        .peers
+                        .iter()
+                        .map(|peer| Connection {
+                            name: peer.screen.name.clone(),
+                            address: Some(peer.addr),
+                            online: peer.online(),
+                        })
+                        .chain(unresolved.iter().map(|name| Connection {
+                            name: name.clone(),
+                            address: None,
+                            online: false,
+                        }))
+                        .collect();
                     let mut message = status.lock().unwrap();
                     if !message.starts_with("Input capture failed") {
                         let online = h.peers.iter().filter(|p| p.online()).count();
@@ -658,6 +700,9 @@ pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) ->
                         if !unresolved.is_empty() {
                             message.push_str(&format!(" · Unresolved: {}", unresolved.join(", ")));
                         }
+                        if h.peers.len() == 1 && online == 0 {
+                            message.push_str(&format!(" · Waiting for {}", h.peers[0].addr));
+                        }
                     }
                 }
             }
@@ -673,9 +718,13 @@ pub fn host(screens: Vec<(Screen, String)>, secret: String, size: (u32, u32)) ->
         let mut h = host.lock().unwrap();
         h.enabled = false;
         h.leave();
+        drop(h);
+        *capture_slot().lock().unwrap() = None;
+        let _ = capture_thread.join();
         Ok(())
     });
     worker.layout = Some(layout);
+    worker.connections = connections;
     worker
 }
 
@@ -722,6 +771,23 @@ pub fn probe(address: &str, port: u16, secret: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_worker_releases_its_listener_before_returning() {
+        let (ready, listener) = std::sync::mpsc::channel();
+        let worker = spawn(move |stop, _| {
+            let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            ready.send(socket.local_addr().unwrap()).unwrap();
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            drop(socket);
+            Ok(())
+        });
+        let address = listener.recv_timeout(Duration::from_secs(1)).unwrap();
+        drop(worker);
+        assert!(std::net::UdpSocket::bind(address).is_ok());
+    }
 
     #[test]
     fn escape_requires_five_fast_distinct_presses() {
