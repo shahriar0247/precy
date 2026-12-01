@@ -47,10 +47,14 @@ pub struct Wire {
 
 impl Wire {
     pub fn new(port: u16, secret: &str) -> Result<Self, String> {
+        Self::bind(("0.0.0.0", port), secret)
+    }
+
+    pub fn bind(address: impl std::net::ToSocketAddrs, secret: &str) -> Result<Self, String> {
         let key = hex::decode(secret.trim()).map_err(|_| "Invalid pairing key")?;
         let cipher = XChaCha20Poly1305::new_from_slice(&key)
             .map_err(|_| "The pairing key must contain 64 hexadecimal characters")?;
-        let socket = UdpSocket::bind(("0.0.0.0", port)).map_err(|err| err.to_string())?;
+        let socket = UdpSocket::bind(address).map_err(|err| err.to_string())?;
         socket
             .set_nonblocking(true)
             .map_err(|err| err.to_string())?;

@@ -70,7 +70,8 @@ impl Tray {
 #[cfg(target_os = "linux")]
 impl Drop for Tray {
     fn drop(&mut self) {
-        self.0.shutdown().wait();
+        // Queue shutdown without blocking the GUI on the desktop D-Bus.
+        drop(self.0.shutdown());
     }
 }
 

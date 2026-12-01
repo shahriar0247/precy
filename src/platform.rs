@@ -78,24 +78,6 @@ pub fn permissions(prompt: bool) -> String {
     }
 }
 
-pub fn to_client(event: rdev::EventType) -> rdev::EventType {
-    use rdev::{EventType::*, Key::*};
-    if !cfg!(target_os = "macos") {
-        return event;
-    }
-    match event {
-        KeyPress(Alt) => KeyPress(MetaLeft),
-        KeyRelease(Alt) => KeyRelease(MetaLeft),
-        KeyPress(AltGr) => KeyPress(MetaRight),
-        KeyRelease(AltGr) => KeyRelease(MetaRight),
-        KeyPress(MetaLeft) => KeyPress(Alt),
-        KeyRelease(MetaLeft) => KeyRelease(Alt),
-        KeyPress(MetaRight) => KeyPress(AltGr),
-        KeyRelease(MetaRight) => KeyRelease(AltGr),
-        _ => event,
-    }
-}
-
 pub fn grab(
     callback: impl Fn(rdev::Event) -> Option<rdev::Event> + 'static,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,

@@ -1,6 +1,8 @@
+mod diagnostics;
 mod engine;
 mod layout;
 mod platform;
+mod shortcuts;
 mod tray;
 mod wire;
 
@@ -20,6 +22,7 @@ struct Config {
     port: u16,
     key: String,
     screens: Vec<Screen>,
+    shortcuts: shortcuts::Profile,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -27,6 +30,7 @@ impl Default for Config {
             port: engine::PORT,
             key: hex::encode(rand::random::<[u8; 32]>()),
             screens: Vec::new(),
+            shortcuts: shortcuts::Profile::default(),
         }
     }
 }
@@ -151,11 +155,19 @@ impl App {
         }
     }
     fn start(&mut self) {
+        diagnostics::event(
+            "session.start_requested",
+            serde_json::json!({
+                "role": if self.role == Role::Host { "host" } else { "client" },
+                "configured_screens": self.config.screens.len(),
+                "port": self.config.port,
+            }),
+        );
         self.save();
         let key = self.config.key.clone();
         self.worker = match self.role {
             Role::Choose => None,
-            Role::Client => Some(engine::client(self.config.port, key)),
+            Role::Client => Some(engine::client(self.config.port, key, self.config.shortcuts)),
             Role::Host => {
                 if self.config.screens.is_empty() {
                     self.notice =
@@ -368,6 +380,10 @@ impl App {
         }
         if save {
             self.save();
+            diagnostics::event(
+                "layout.changed",
+                serde_json::json!({"screen_count": self.config.screens.len()}),
+            );
             if let Some(worker) = &self.worker {
                 worker.update_layout(&self.config.screens);
             }
@@ -441,6 +457,10 @@ impl App {
             {
                 self.config.screens.remove(self.selected.take().unwrap());
                 self.save();
+                diagnostics::event(
+                    "layout.removed",
+                    serde_json::json!({"screen_count": self.config.screens.len()}),
+                );
             }
             if ui.button("Reset view").clicked() {
                 self.zoom = 1.0;
@@ -510,6 +530,7 @@ impl eframe::App for App {
             let _ = discovery.shutdown();
         }
         self._tray = None;
+        diagnostics::event("app.exit", serde_json::json!({}));
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -526,6 +547,10 @@ impl eframe::App for App {
         if self.prompt {
             self.prompt = false;
             self.permission = platform::permissions(true);
+            diagnostics::event(
+                "permissions.startup",
+                serde_json::json!({"status": self.permission}),
+            );
         }
         if self
             .restart_after
@@ -596,6 +621,10 @@ impl eframe::App for App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Input permissions").clicked() {
                             self.permission = platform::permissions(true);
+                            diagnostics::event(
+                                "permissions.requested",
+                                serde_json::json!({"status": self.permission}),
+                            );
                             #[cfg(target_os = "linux")]
                             if platform::wayland() && self.role != Role::Choose {
                                 self.worker = None;
@@ -675,6 +704,20 @@ impl eframe::App for App {
                 } else {
                     ui.heading("Receive input");
                     ui.label(format!("This computer · {}", engine::hostname()));
+                    let previous = self.config.shortcuts;
+                    ui.add_enabled_ui(editable, |ui| {
+                        egui::ComboBox::from_label("Incoming shortcuts")
+                            .selected_text(self.config.shortcuts.label())
+                            .show_ui(ui, |ui| {
+                                for profile in shortcuts::Profile::ALL {
+                                    ui.selectable_value(&mut self.config.shortcuts, profile, profile.label());
+                                }
+                            });
+                    });
+                    if self.config.shortcuts != previous {
+                        self.save();
+                    }
+                    ui.label(RichText::new("Stop the client to change how incoming modifier keys work.").color(MUTED));
                     if ui
                         .add_enabled(
                             editable,
@@ -705,6 +748,7 @@ fn run() -> Result<(), String> {
         match arg.as_str() {
             "--client" => role = Role::Client,
             "--host" => role = Role::Host,
+            "--mcp" => return diagnostics::serve().map_err(|error| error.to_string()),
             "--probe" => {
                 let host = args.next().ok_or("Expected a hostname or IPv4 address")?;
                 probe = Some(host);
@@ -717,7 +761,7 @@ fn run() -> Result<(), String> {
                     .ok_or("Expected a UDP port between 1 and 65535")?
             }
             "--help" | "-h" => {
-                println!("Usage: precy [--client | --host | --probe HOST] [--port PORT]\nSet PRECY_CONFIG to use a separate settings file.");
+                println!("Usage: precy [--client | --host | --probe HOST] [--port PORT]\n       precy --mcp\nSet PRECY_CONFIG to use a separate settings file.");
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument {arg}")),
@@ -750,7 +794,9 @@ fn run() -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 fn main() {
+    diagnostics::install_panic_hook();
     if let Err(error) = run() {
+        diagnostics::event("app.failed", serde_json::json!({}));
         eprintln!("Precy: {error}");
         std::process::exit(1);
     }

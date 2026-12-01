@@ -81,7 +81,8 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let joined = thread.join().is_ok();
+            crate::diagnostics::event("session.stopped", serde_json::json!({"joined": joined}));
         }
     }
 }
@@ -94,6 +95,7 @@ fn spawn(
     let stop = worker.stop.clone();
     worker.thread = Some(thread::spawn(move || {
         if let Err(error) = run(stop, status.clone()) {
+            crate::diagnostics::event("session.failed", serde_json::json!({}));
             eprintln!("Precy: {error}");
             *status.lock().unwrap() = error;
         }
@@ -101,9 +103,9 @@ fn spawn(
     worker
 }
 
-pub fn client(port: u16, key: String) -> Worker {
+pub fn client(port: u16, key: String, shortcuts: crate::shortcuts::Profile) -> Worker {
     spawn(move |stop, status| {
-        let mut wire = Wire::new(port, &key)?;
+        let wire = Wire::new(port, &key)?;
         let (width, height) = display();
         let permission = platform::permissions(false);
         let mut injector = platform::Injector::new();
@@ -123,100 +125,132 @@ pub fn client(port: u16, key: String) -> Worker {
         .enable_addr_auto();
         mdns.register(service).map_err(|err| err.to_string())?;
         let waiting = format!("Advertising {label}.local:{port} · {permission}");
+        crate::diagnostics::event(
+            "client.listening",
+            serde_json::json!({"port": port, "permissions": permission}),
+        );
         *status.lock().unwrap() = waiting.clone();
         #[cfg(target_os = "linux")]
         if platform::wayland() {
             injector.prepare();
         }
-
-        let mut challenge: Session = rand::random();
-        let mut peer = None;
-        let mut last_packet = Instant::now();
-        let mut last_seq = 0;
-        let mut ack = 0;
-        let mut previous_position = None;
-        while !stop.load(Ordering::Relaxed) {
-            if peer.is_some() && last_packet.elapsed() > TIMEOUT {
-                injector.release();
-                peer = None;
-                challenge = rand::random();
-                last_seq = 0;
-                ack = 0;
-                previous_position = None;
-                *status.lock().unwrap() = waiting.clone();
-            }
-            if let Ok(Some((addr, session, seq, packet))) = wire.receive() {
-                match packet {
-                    Packet::Hello if peer.is_none() || peer == Some((addr, session)) => {
-                        wire.send(
-                            addr,
-                            &Packet::Ready {
-                                host: session,
-                                challenge,
-                                width,
-                                height,
-                                ack,
-                            },
-                        );
-                    }
-                    Packet::Input {
-                        challenge: response,
-                        position,
-                        events,
-                    } if response == challenge
-                        && seq > last_seq
-                        && (peer.is_none() || peer == Some((addr, session))) =>
-                    {
-                        if peer.is_none() {
-                            *status.lock().unwrap() = format!("Connected to {addr} · {permission}");
-                        }
-                        peer = Some((addr, session));
-                        last_packet = Instant::now();
-                        last_seq = seq;
-                        let mut move_to =
-                            |destination: Option<Position>, injector: &mut platform::Injector| {
-                                if destination == previous_position {
-                                    return;
-                                }
-                                if let Some((x, y)) = destination {
-                                    injector.apply(&EventType::MouseMove {
-                                        x: x.min(width - 1) as f64,
-                                        y: y.min(height - 1) as f64,
-                                    });
-                                }
-                                previous_position = destination;
-                            };
-                        for transition in events {
-                            if transition.id == ack + 1 {
-                                if transition.position.is_some() {
-                                    move_to(transition.position, &mut injector);
-                                }
-                                injector.apply(&platform::to_client(transition.event));
-                                ack = transition.id;
-                            }
-                        }
-                        move_to(position, &mut injector);
-                        wire.send(
-                            addr,
-                            &Packet::Ready {
-                                host: session,
-                                challenge,
-                                width,
-                                height,
-                                ack,
-                            },
-                        );
-                    }
-                    _ => {}
-                }
-            } else {
-                thread::sleep(Duration::from_micros(150));
-            }
-        }
-        injector.release();
+        run_client_link(
+            wire,
+            (width, height),
+            stop,
+            status,
+            waiting,
+            &permission,
+            |event| match event {
+                Some(event) => injector.apply(&shortcuts.map(event, cfg!(target_os = "macos"))),
+                None => injector.release(),
+            },
+        );
         let _ = mdns.shutdown();
         Ok(())
     })
+}
+
+fn run_client_link(
+    mut wire: Wire,
+    (width, height): (u32, u32),
+    stop: Arc<AtomicBool>,
+    status: Arc<Mutex<String>>,
+    waiting: String,
+    permission: &str,
+    mut input: impl FnMut(Option<EventType>),
+) {
+    let mut challenge: Session = rand::random();
+    let mut peer = None;
+    let mut last_packet = Instant::now();
+    let mut last_seq = 0;
+    let mut ack = 0;
+    let mut previous_position = None;
+    while !stop.load(Ordering::Relaxed) {
+        if peer.is_some() && last_packet.elapsed() > TIMEOUT {
+            crate::diagnostics::event("client.timed_out", serde_json::json!({}));
+            input(None);
+            peer = None;
+            challenge = rand::random();
+            last_seq = 0;
+            ack = 0;
+            previous_position = None;
+            *status.lock().unwrap() = waiting.clone();
+        }
+        if let Ok(Some((addr, session, seq, packet))) = wire.receive() {
+            match packet {
+                Packet::Hello if peer.is_none() || peer == Some((addr, session)) => {
+                    wire.send(
+                        addr,
+                        &Packet::Ready {
+                            host: session,
+                            challenge,
+                            width,
+                            height,
+                            ack,
+                        },
+                    );
+                }
+                Packet::Input {
+                    challenge: response,
+                    position,
+                    events,
+                } if response == challenge
+                    && seq > last_seq
+                    && (peer.is_none() || peer == Some((addr, session))) =>
+                {
+                    if peer.is_none() {
+                        crate::diagnostics::event(
+                            "client.connected",
+                            serde_json::json!({"host": addr}),
+                        );
+                        *status.lock().unwrap() = format!("Connected to {addr} · {permission}");
+                    }
+                    peer = Some((addr, session));
+                    last_packet = Instant::now();
+                    last_seq = seq;
+                    let mut move_to =
+                        |destination: Option<Position>,
+                         input: &mut dyn FnMut(Option<EventType>)| {
+                            if destination == previous_position {
+                                return;
+                            }
+                            if let Some((x, y)) = destination {
+                                input(Some(EventType::MouseMove {
+                                    x: x.min(width - 1) as f64,
+                                    y: y.min(height - 1) as f64,
+                                }));
+                            }
+                            previous_position = destination;
+                        };
+                    for transition in events {
+                        if transition.id == ack + 1 {
+                            if transition.position.is_some() {
+                                move_to(transition.position, &mut input);
+                            }
+                            input(Some(transition.event));
+                            ack = transition.id;
+                        }
+                    }
+                    move_to(position, &mut input);
+                    wire.send(
+                        addr,
+                        &Packet::Ready {
+                            host: session,
+                            challenge,
+                            width,
+                            height,
+                            ack,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        } else {
+            thread::sleep(Duration::from_micros(150));
+        }
+    }
+    input(None);
 }
 
 struct Peer {
@@ -493,6 +527,7 @@ fn capture(status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) -> thread::JoinHan
             stop,
         );
         if let Err(error) = result {
+            crate::diagnostics::event("capture.failed", serde_json::json!({"backend": "native"}));
             eprintln!("Precy: Input capture failed: {error}");
             *status.lock().unwrap() = format!("Input capture failed: {error}");
         }
@@ -566,6 +601,10 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                 let result = wayland::capture(h.clone(), stop);
                 h.lock().unwrap().leave();
                 if let Err(error) = result {
+                    crate::diagnostics::event(
+                        "capture.failed",
+                        serde_json::json!({"backend": "wayland"}),
+                    );
                     eprintln!("Precy: Input capture failed: {error}");
                     *status.lock().unwrap() = format!("Input capture failed: {error}");
                 }
@@ -687,6 +726,10 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                     if !message.starts_with("Input capture failed") {
                         let online = h.peers.iter().filter(|p| p.online()).count();
                         if reported != Some(online) {
+                            crate::diagnostics::event(
+                                "host.connections_changed",
+                                serde_json::json!({"online": online, "configured": h.peers.len() + unresolved.len()}),
+                            );
                             eprintln!(
                                 "Precy: {online}/{} authenticated clients online",
                                 h.peers.len()
@@ -720,7 +763,18 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
         h.leave();
         drop(h);
         *capture_slot().lock().unwrap() = None;
-        let _ = capture_thread.join();
+        drop(wire);
+        // A compositor or its desktop portal can stop replying during
+        // teardown. The UDP session is already closed at this point.
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while !capture_thread.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if capture_thread.is_finished() {
+            let _ = capture_thread.join();
+        } else {
+            crate::diagnostics::event("capture.shutdown_timed_out", serde_json::json!({}));
+        }
         Ok(())
     });
     worker.layout = Some(layout);
@@ -768,9 +822,101 @@ pub fn probe(address: &str, port: u16, secret: &str) -> Result<(), String> {
     Err(format!("No authenticated UDP response from {addr}"))
 }
 
+/// Exercise the production receiver without input injection or LAN discovery.
+pub fn check_loopback() -> Result<(), String> {
+    let key = hex::encode(rand::random::<[u8; 32]>());
+    let receiver = Wire::bind(("127.0.0.1", 0), &key)?;
+    let address = receiver
+        .socket
+        .local_addr()
+        .map_err(|error| error.to_string())?;
+    let mut sender = Wire::bind(("127.0.0.1", 0), &key)?;
+    let (deliver, delivered) = std::sync::mpsc::channel();
+    let worker = spawn(move |stop, status| {
+        run_client_link(
+            receiver,
+            (1920, 1080),
+            stop,
+            status,
+            "Waiting".into(),
+            "Test",
+            |event| {
+                let _ = deliver.send(event);
+            },
+        );
+        Ok(())
+    });
+    let wait = Duration::from_secs(2);
+    sender.send(address, &Packet::Hello);
+    let challenge = loopback_ready(&sender, address, 0, wait)?;
+    let transition = Transition {
+        id: 1,
+        event: EventType::KeyPress(Key::KeyA),
+        position: None,
+    };
+    let packet = Packet::Input {
+        challenge,
+        position: None,
+        events: vec![transition],
+    };
+    sender.send(address, &packet);
+    loopback_ready(&sender, address, 1, wait)?;
+    if delivered.recv_timeout(wait).ok() != Some(Some(transition.event)) {
+        return Err("Client did not deliver the test transition".into());
+    }
+    sender.send(address, &packet);
+    loopback_ready(&sender, address, 1, wait)?;
+    if delivered.recv_timeout(wait).ok() != Some(None) {
+        return Err("Client repeated the transition or failed to release on timeout".into());
+    }
+    sender.send(address, &Packet::Hello);
+    if loopback_ready(&sender, address, 0, wait)? == challenge {
+        return Err("Client reused its session challenge after a timeout".into());
+    }
+    drop(worker);
+    std::net::UdpSocket::bind(address).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn loopback_ready(
+    wire: &Wire,
+    address: SocketAddr,
+    ack: u64,
+    timeout: Duration,
+) -> Result<Session, String> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Ok(Some((
+            peer,
+            _,
+            _,
+            Packet::Ready {
+                host,
+                challenge,
+                ack: got,
+                ..
+            },
+        ))) = wire.receive()
+        {
+            if peer == address && host == wire.session && got == ack {
+                return Ok(challenge);
+            }
+        }
+        thread::sleep(TICK);
+    }
+    Err(format!(
+        "No authenticated loopback reply acknowledging transition {ack}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_link_authenticates_deduplicates_releases_and_reconnects() {
+        check_loopback().unwrap();
+    }
 
     #[test]
     fn dropping_worker_releases_its_listener_before_returning() {

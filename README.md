@@ -28,6 +28,18 @@ On macOS, grant permission in **System Settings → Privacy & Security → Acces
 
 On GNOME or KDE Wayland, start the host and grant the desktop portal’s input-capture permission. Wayland clients use the remote-desktop input portal. Under Xorg, the host needs access to the session display, input devices, and `/dev/uinput`. The Windows desktop backend uses native input hooks.
 
+## Diagnostics and MCP
+
+Precy writes rotating JSON Lines diagnostics alongside `config.json`. The log contains session, crash-location, connection, and input-permission events. It excludes pairing keys, keystrokes, and user content.
+
+Register `precy --mcp` as a local stdio MCP server on either machine. Use the installed executable path on each system. The server exposes `recent_events`, `saved_layout`, and `input_permissions`. The permission check runs in the MCP process. On macOS, use the GUI's recorded permission status to check the app bundle's own grant.
+
+`check_loopback` runs the actual encrypted client receiver on temporary loopback sockets and verifies authentication, duplicate suppression, timeout recovery, and socket release. It uses a fake input sink and does not need a display or inject any input.
+
+## Incoming shortcuts
+
+On the client, stop the session to change **Incoming shortcuts**, then start it again. **Automatic** swaps Alt and Command on macOS and preserves the sent modifiers elsewhere. Choose **Swap Alt and Control** to use Alt+C, Alt+V, Alt+T, Alt+Shift+T, or Alt+P in applications that expect Control shortcuts. These profiles swap complete modifier keys, including both key-down and key-up. Individual chord overrides are not available yet.
+
 ## Transport
 
 The host targets one UDP datagram per connected client per millisecond, including when idle. XChaCha20-Poly1305 authenticates and encrypts the datagrams using the shared pairing key. Pointer positions are sent as snapshots. Key, button, and scroll transitions are sent in order and repeated until acknowledged. The client releases held inputs after a lost connection. Actual packet timing depends on the OS scheduler and network. Discovery advertises only the client name, port, and display dimensions.

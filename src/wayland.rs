@@ -82,6 +82,7 @@ async fn run(
         let mut deactivations = std::pin::pin!(portal.receive_deactivated().await?);
         let mut disabled = std::pin::pin!(portal.receive_disabled().await?);
         portal.enable(&session, Default::default()).await?;
+        crate::diagnostics::event("capture.enabled", serde_json::json!({"backend": "wayland"}));
         eprintln!("Precy: Wayland input capture enabled");
         let mut activation = None;
         let mut timer = tokio::time::interval(Duration::from_millis(15));
