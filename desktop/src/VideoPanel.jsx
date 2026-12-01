@@ -237,8 +237,7 @@ function Viewer({ report, host }) {
   );
 }
 
-export default function VideoPanel({ state, act, busy }) {
-  const [host, setHost] = useState("");
+export default function VideoPanel({ state, act, busy, host, setHost }) {
   const [fps, setFps] = useState(60);
   const [bitrate, setBitrate] = useState(60);
   const [virtualDisplay, setVirtualDisplay] = useState(false);
@@ -265,6 +264,12 @@ export default function VideoPanel({ state, act, busy }) {
         Share this display or view another computer. Both computers must use the
         same pairing key. Sharing requires Screen Recording permission on macOS.
         Input sharing remains a separate session.
+      </p>
+      <p>
+        To watch a shared display here, choose View display on its computer
+        card, or enter the sharing computer’s address below. Enable sharing in
+        Precy on the other computer first. Stop viewing leaves input sharing
+        running.
       </p>
       {video.error && <p role="alert">{video.error}</p>}
       {video.capabilities?.error && (

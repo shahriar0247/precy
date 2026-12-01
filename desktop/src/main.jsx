@@ -176,6 +176,7 @@ function DisplayMap({ screens, local, onChange }) {
 
 function App() {
   const [page, setPage] = useState("Computers");
+  const [videoHost, setVideoHost] = useState("");
   const [state, setState] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -458,6 +459,20 @@ function App() {
                       · UDP {screen.port}
                     </span>
                   </div>
+                  <button
+                    disabled={busy}
+                    onClick={() => {
+                      const discovered = state.discovered?.find(
+                        (peer) => peer.hostname === screen.name,
+                      );
+                      const host = discovered?.addresses?.[0] || screen.name;
+                      setVideoHost(host);
+                      setPage("Displays");
+                      act("video_view", { host });
+                    }}
+                  >
+                    View display
+                  </button>
                 </section>
               ))}
             </div>
@@ -512,6 +527,17 @@ function App() {
                         }}
                       >
                         Add to layout
+                      </button>
+                      <button
+                        disabled={busy || !peer.addresses.length}
+                        onClick={() => {
+                          const host = peer.addresses[0];
+                          setVideoHost(host);
+                          setPage("Displays");
+                          act("video_view", { host });
+                        }}
+                      >
+                        View display
                       </button>
                     </section>
                   ))}
@@ -610,7 +636,13 @@ function App() {
                 Add computer
               </button>
             </section>
-            <VideoPanel state={state} act={act} busy={busy} />
+            <VideoPanel
+              state={state}
+              act={act}
+              busy={busy}
+              host={videoHost}
+              setHost={setVideoHost}
+            />
           </>
         )}
         {state && page === "Files" && (

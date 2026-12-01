@@ -293,6 +293,12 @@ Prepared stable-signing setup was opened in the Mac's Terminal so OS Keychain
 authorization can occur in a GUI session. Waiting for the user's result. No
 private signing key or password was added to the repository.
 
+## Display viewer shortcut follow-up
+
+Added View display actions to saved and nearby computer cards, opening Displays and starting the real viewer with the discovered address. Viewer address state survives tab navigation. README and inline instructions explain sharing and viewing separately.
+
+Validation: frontend tests 2/2, Vite production build, Linux release desktop build, and installed native `--ui-check` passed (navigation, dropdown contrast/selection, settings/layout, client lifecycle, WebCodecs availability). This follow-up did not repeat Mac screen-capture permission grants or end-to-end video playback testing.
+
 ## 0.2 development release checkpoint
 
 User explicitly requested shipping the completed work for now, with unfinished

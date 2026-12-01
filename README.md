@@ -27,6 +27,8 @@ Use your laptop's keyboard on your Mac, move the pointer back to Linux, or send 
 
 Layout positions use logical desktop coordinates. Offsets determine the shared edge and entry point. Escape five times quickly provides an emergency return. Closing the desktop window or choosing Quit ends its sessions and background services; the Rust engine runs inside the desktop process.
 
+**Watch a shared display:** On the sharing computer, open **Displays → Display streaming → Share display**. On Linux (or another viewer), open **Computers** and click **View display** on that computer’s card. You can also enter its address under **Displays → Display streaming** and click **View display**. The viewer opens there; **Stop viewing** ends video without stopping your input-sharing session. macOS sharing requires Screen Recording permission.
+
 ## Install from source
 
 Use a current stable Rust toolchain and Node.js 24 with npm. Native builds are defined for all three platforms in [GitHub Actions](.github/workflows/build.yml).
