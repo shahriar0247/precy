@@ -11,6 +11,8 @@ Precy shares one keyboard and mouse across Linux, macOS, and Windows computers o
 
 Scroll to zoom the diagram, middle-drag to pan, or use **Reset view** to recenter it.
 
+Use **Connection** to start or stop your session, **Displays** on the host to add and arrange other computers, and **Settings** for pairing, input permissions, and incoming shortcut profiles.
+
 ## Build and run
 
 Run `cargo build --locked --release`. On Linux, the X11 backend needs the X11, XInput, XRecord/Xtst, and libevdev development libraries. On macOS, run `scripts/install-macos.sh` to build and install the app in `~/Applications`.
@@ -38,7 +40,7 @@ Register `precy --mcp` as a local stdio MCP server on either machine. Use the in
 
 ## Incoming shortcuts
 
-On the client, stop the session to change **Incoming shortcuts**, then start it again. **Automatic** swaps Alt and Command on macOS and preserves the sent modifiers elsewhere. Choose **Swap Alt and Control** to use Alt+C, Alt+V, Alt+T, Alt+Shift+T, or Alt+P in applications that expect Control shortcuts. These profiles swap complete modifier keys, including both key-down and key-up. Individual chord overrides are not available yet.
+On the client, stop the session to change the **Shortcut profile** in Settings, then start it again. **Automatic** swaps Alt and Command on macOS and preserves the sent modifiers elsewhere. Choose **Swap Alt and Control** to use Alt+C, Alt+V, Alt+T, Alt+Shift+T, or Alt+P in applications that expect Control shortcuts. These profiles swap complete modifier keys, including both key-down and key-up. Individual chord overrides are not available yet.
 
 ## Transport
 

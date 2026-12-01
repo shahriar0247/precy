@@ -93,8 +93,16 @@ enum Role {
     Client,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Connection,
+    Displays,
+    Settings,
+}
+
 struct App {
     role: Role,
+    page: Page,
     config: Config,
     worker: Option<engine::Worker>,
     size: (u32, u32),
@@ -127,6 +135,7 @@ impl App {
             .ok();
         let mut app = Self {
             role,
+            page: Page::Connection,
             config,
             worker: None,
             size: engine::display(),
@@ -596,146 +605,212 @@ impl eframe::App for App {
             }
         }
         ctx.request_repaint_after(Duration::from_millis(250));
-        egui::TopBottomPanel::top("header")
+        self.dashboard(ctx);
+    }
+}
+
+impl App {
+    fn dashboard(&mut self, ctx: &egui::Context) {
+        let reading = self
+            .worker
+            .as_ref()
+            .map(|worker| worker.status.lock().unwrap().clone());
+        let online = self.worker.as_ref().map_or(0, |worker| {
+            worker
+                .connections
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|peer| peer.online)
+                .count()
+        });
+        let role = match self.role {
+            Role::Host => "Host",
+            Role::Client => "Client",
+            Role::Choose => "Setup",
+        };
+        egui::SidePanel::left("navigation")
+            .resizable(false)
+            .exact_width(168.0)
             .frame(
                 Frame::new()
-                    .fill(Color32::from_rgb(19, 29, 45))
-                    .inner_margin(14),
+                    .fill(Color32::from_rgb(17, 22, 24))
+                    .inner_margin(16),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(RichText::new("Precy").color(ACCENT).size(25.0));
-                    ui.separator();
-                    ui.label(
-                        RichText::new(match self.role {
-                            Role::Choose => "Virtual KVM",
-                            Role::Host => "Host",
-                            Role::Client => "Client",
-                        })
-                        .color(MUTED),
-                    );
-                    if self.role != Role::Choose && ui.button("Change role").clicked() {
-                        self.worker = None;
-                        self.role = Role::Choose;
+                ui.heading(RichText::new("Precy").size(30.0).color(ACCENT));
+                ui.label(RichText::new(role).color(MUTED));
+                ui.add_space(26.0);
+                if self.role != Role::Choose {
+                    for (page, title) in [
+                        (Page::Connection, "Connection"),
+                        (Page::Displays, "Displays"),
+                        (Page::Settings, "Settings"),
+                    ] {
+                        if page == Page::Displays && self.role != Role::Host {
+                            continue;
+                        }
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 36.0],
+                                egui::Button::new(title).selected(self.page == page),
+                            )
+                            .clicked()
+                        {
+                            self.page = page;
+                        }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Input permissions").clicked() {
-                            self.permission = platform::permissions(true);
-                            diagnostics::event(
-                                "permissions.requested",
-                                serde_json::json!({"status": self.permission}),
-                            );
-                            #[cfg(target_os = "linux")]
-                            if platform::wayland() && self.role != Role::Choose {
-                                self.worker = None;
-                                self.restart_after =
-                                    Some(std::time::Instant::now() + Duration::from_millis(450));
-                            }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                        if ui.button("Change role").clicked() {
+                            self.worker = None;
+                            self.restart_after = None;
+                            self.role = Role::Choose;
+                            self.page = Page::Connection;
                         }
                     });
-                });
-            });
-        egui::TopBottomPanel::bottom("status")
-            .frame(
-                Frame::new()
-                    .fill(Color32::from_rgb(19, 29, 45))
-                    .inner_margin(12),
-            )
-            .show(ctx, |ui| {
-                if let Some(worker) = &self.worker {
-                    ui.label(RichText::new(worker.status.lock().unwrap().as_str()).color(ACCENT));
                 }
-                if !self.notice.is_empty() {
-                    ui.label(&self.notice);
-                }
-                ui.label(RichText::new(&self.permission).color(MUTED));
             });
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(Color32::from_rgb(15, 23, 37))
-                    .inner_margin(18),
-            )
+            .frame(Frame::new().fill(Color32::from_rgb(23, 30, 31)).inner_margin(26))
             .show(ctx, |ui| {
                 if self.role == Role::Choose {
                     self.choices(ui);
                     return;
                 }
+                if !self.notice.is_empty() {
+                    ui.colored_label(Color32::LIGHT_RED, &self.notice);
+                }
                 let editable = self.worker.is_none();
-                ui.horizontal(|ui| {
-                    if editable {
-                        let label = if self.role == Role::Host {
-                            "Start host"
-                        } else {
-                            "Start client"
-                        };
-                        if ui.button(RichText::new(label).color(ACCENT)).clicked() {
-                            self.notice.clear();
-                            self.start();
-                        }
-                    } else if ui.button("Stop").clicked() {
-                        self.worker = None;
-                    }
-                    ui.menu_button("Pairing key", |ui| {
-                        ui.label("Use the same 64-character key on both computers.");
-                        let changed = ui
-                            .add_enabled(
-                                editable,
-                                egui::TextEdit::singleline(&mut self.config.key)
-                                    .password(true)
-                                    .desired_width(290.0),
-                            )
-                            .changed();
-                        if changed {
-                            self.save();
-                        }
-                        if ui.button("Copy key").clicked() {
-                            ui.ctx().copy_text(self.config.key.clone());
-                        }
-                        if editable && ui.button("Generate new key").clicked() {
-                            self.config.key = hex::encode(rand::random::<[u8; 32]>());
-                            self.save();
-                        }
-                    });
-                });
-                ui.separator();
-                if self.role == Role::Host {
-                    self.host_ui(ui, editable);
-                } else {
-                    ui.heading("Receive input");
-                    ui.label(format!("This computer · {}", engine::hostname()));
-                    let previous = self.config.shortcuts;
-                    ui.add_enabled_ui(editable, |ui| {
-                        egui::ComboBox::from_label("Incoming shortcuts")
-                            .selected_text(self.config.shortcuts.label())
-                            .show_ui(ui, |ui| {
-                                for profile in shortcuts::Profile::ALL {
-                                    ui.selectable_value(&mut self.config.shortcuts, profile, profile.label());
+                match self.page {
+                    Page::Connection => {
+                        ui.heading(RichText::new("Connection").size(34.0));
+                        ui.label(RichText::new(engine::hostname()).color(MUTED));
+                        ui.add_space(20.0);
+                        Frame::new().fill(Color32::from_rgb(34, 45, 44)).corner_radius(12).inner_margin(20).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new(match (&self.role, editable, online) {
+                                (_, true, _) => "Session stopped".into(),
+                                (Role::Host, false, count) => format!("{count} of {} clients connected", self.config.screens.len()),
+                                _ => "Client session".into(),
+                            }).size(22.0).color(ACCENT));
+                            if let Some(status) = reading {
+                                ui.label(status);
+                            }
+                            ui.add_space(12.0);
+                            let text = if editable {
+                                if self.role == Role::Host { "Start host" } else { "Start client" }
+                            } else { "Stop session" };
+                            if ui.add_sized([138.0, 34.0], egui::Button::new(text)).clicked() {
+                                if editable {
+                                    self.notice.clear();
+                                    self.start();
+                                } else {
+                                    self.worker = None;
+                                    self.restart_after = None;
                                 }
-                            });
-                    });
-                    if self.config.shortcuts != previous {
-                        self.save();
+                            }
+                        });
+                        ui.add_space(20.0);
+                        if self.role == Role::Host {
+                            ui.heading("Saved computers");
+                            if self.config.screens.is_empty() {
+                                ui.label("Start a client on the other computer and add it in Displays.");
+                            }
+                            for screen in &self.config.screens {
+                                ui.horizontal(|ui| {
+                                    ui.strong(screen.name.trim_end_matches('.'));
+                                    ui.label(RichText::new(format!("UDP {}", screen.port)).color(MUTED));
+                                });
+                            }
+                            if ui.button("Manage displays").clicked() { self.page = Page::Displays; }
+                        } else {
+                            ui.label("Start the client, then add this computer from the host’s Displays page.");
+                        }
                     }
-                    ui.label(RichText::new("Stop the client to change how incoming modifier keys work.").color(MUTED));
-                    if ui
-                        .add_enabled(
-                            editable,
-                            egui::DragValue::new(&mut self.config.port)
-                                .range(1..=65535)
-                                .prefix("UDP port "),
-                        )
-                        .changed()
-                    {
-                        self.save();
+                    Page::Displays => {
+                        ui.heading(RichText::new("Displays").size(34.0));
+                        ui.add_space(10.0);
+                        self.host_ui(ui, editable);
                     }
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Use the same pairing key on both computers. Start this client, then add it to the host’s layout.")
-                            .color(MUTED),
-                    );
+                    Page::Settings => {
+                        ui.heading(RichText::new("Settings").size(34.0));
+                        egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui, editable));
+                    }
                 }
             });
+    }
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui, editable: bool) {
+        ui.add_space(14.0);
+        ui.heading("Pairing");
+        ui.label("Use the same 64-character pairing key on both computers.");
+        if ui
+            .add_enabled(
+                editable,
+                egui::TextEdit::singleline(&mut self.config.key)
+                    .password(true)
+                    .desired_width(420.0),
+            )
+            .changed()
+        {
+            self.save();
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Copy key").clicked() {
+                ui.ctx().copy_text(self.config.key.clone());
+            }
+            if ui
+                .add_enabled(editable, egui::Button::new("Generate new key"))
+                .clicked()
+            {
+                self.config.key = hex::encode(rand::random::<[u8; 32]>());
+                self.save();
+            }
+        });
+        if self.role == Role::Client {
+            ui.add_space(18.0);
+            ui.heading("Incoming input");
+            let previous = self.config.shortcuts;
+            ui.add_enabled_ui(editable, |ui| {
+                egui::ComboBox::from_label("Shortcut profile")
+                    .selected_text(self.config.shortcuts.label())
+                    .show_ui(ui, |ui| {
+                        for profile in shortcuts::Profile::ALL {
+                            ui.selectable_value(
+                                &mut self.config.shortcuts,
+                                profile,
+                                profile.label(),
+                            );
+                        }
+                    });
+            });
+            let port_changed = ui
+                .add_enabled(
+                    editable,
+                    egui::DragValue::new(&mut self.config.port)
+                        .range(1..=65535)
+                        .prefix("UDP port "),
+                )
+                .changed();
+            if port_changed || self.config.shortcuts != previous {
+                self.save();
+            }
+        }
+        ui.add_space(18.0);
+        ui.heading("Input permissions");
+        ui.label(&self.permission);
+        if ui.button("Check or request permission").clicked() {
+            self.permission = platform::permissions(true);
+            diagnostics::event(
+                "permissions.requested",
+                serde_json::json!({"status": self.permission}),
+            );
+            #[cfg(target_os = "linux")]
+            if platform::wayland() && self.worker.is_some() {
+                self.worker = None;
+                self.restart_after = Some(std::time::Instant::now() + Duration::from_millis(450));
+            }
+        }
     }
 }
 
@@ -780,7 +855,7 @@ fn run() -> Result<(), String> {
                 height: tray::SIZE,
             })
             .with_inner_size([1000.0, 680.0])
-            .with_min_inner_size([640.0, 560.0]),
+            .with_min_inner_size([760.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
