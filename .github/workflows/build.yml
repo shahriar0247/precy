@@ -1,0 +1,57 @@
+name: Desktop builds
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxi-dev libevdev-dev libudev-dev libgbm-dev
+      - run: cargo test --locked
+      - run: npm ci --prefix desktop
+      - run: npm run build --prefix desktop
+      - run: cargo build --locked --release
+      - run: cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
+      - name: Package Linux desktop
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p package
+          cp target/release/precy package/precy-engine
+          cp desktop/src-tauri/target/release/precy-desktop package/
+          cp assets/precy.svg package/
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        run: |
+          sh scripts/install-desktop.sh
+          mkdir -p package
+          ditto -c -k --sequesterRsrc --keepParent "$HOME/Applications/Precy.app" package/Precy-macOS.zip
+      - name: Package Windows desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package
+          Copy-Item target/release/precy.exe package/precy-engine.exe
+          Copy-Item desktop/src-tauri/target/release/precy-desktop.exe package/Precy.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Precy-${{ runner.os }}-${{ runner.arch }}
+          path: package/
+          if-no-files-found: error

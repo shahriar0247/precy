@@ -1,6 +1,78 @@
 use rdev::{EventType, Key};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub from: Key,
+    pub to: Key,
+}
+
+pub fn map(profile: Profile, rules: &[Rule], event: EventType, mac: bool) -> EventType {
+    match event {
+        EventType::KeyPress(key) => rules
+            .iter()
+            .find(|rule| rule.from == key)
+            .map(|rule| EventType::KeyPress(rule.to))
+            .unwrap_or_else(|| profile.map(event, mac)),
+        EventType::KeyRelease(key) => rules
+            .iter()
+            .find(|rule| rule.from == key)
+            .map(|rule| EventType::KeyRelease(rule.to))
+            .unwrap_or_else(|| profile.map(event, mac)),
+        other => other,
+    }
+}
+
+pub struct Mapper {
+    profile: Profile,
+    rules: Vec<Rule>,
+    held: Vec<(Key, Key)>,
+}
+
+impl Mapper {
+    pub fn new(profile: Profile, rules: Vec<Rule>) -> Self {
+        Self {
+            profile,
+            rules,
+            held: Vec::new(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.held.clear();
+    }
+
+    pub fn event(&mut self, event: EventType, mac: bool) -> Option<EventType> {
+        match event {
+            EventType::KeyPress(source) => {
+                if let Some((_, target)) = self.held.iter().find(|(key, _)| *key == source) {
+                    return Some(EventType::KeyPress(*target));
+                }
+                let EventType::KeyPress(target) = map(self.profile, &self.rules, event, mac) else {
+                    unreachable!()
+                };
+                let held = self.held.iter().any(|(_, key)| *key == target);
+                self.held.push((source, target));
+                if held {
+                    None
+                } else {
+                    Some(EventType::KeyPress(target))
+                }
+            }
+            EventType::KeyRelease(source) => {
+                let index = self.held.iter().position(|(key, _)| *key == source)?;
+                let (_, target) = self.held.remove(index);
+                if self.held.iter().any(|(_, key)| *key == target) {
+                    None
+                } else {
+                    Some(EventType::KeyRelease(target))
+                }
+            }
+            other => Some(other),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
@@ -56,6 +128,28 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_overrides_release_the_target_after_both_sources() {
+        let mut mapper = Mapper::new(
+            Profile::Native,
+            vec![Rule {
+                from: Key::KeyC,
+                to: Key::KeyV,
+            }],
+        );
+        assert_eq!(
+            mapper.event(EventType::KeyPress(Key::KeyC), false),
+            Some(EventType::KeyPress(Key::KeyV))
+        );
+        assert_eq!(mapper.event(EventType::KeyPress(Key::KeyV), false), None);
+        assert_eq!(mapper.event(EventType::KeyRelease(Key::KeyC), false), None);
+        assert_eq!(
+            mapper.event(EventType::KeyRelease(Key::KeyV), false),
+            Some(EventType::KeyRelease(Key::KeyV))
+        );
+        assert_eq!(mapper.event(EventType::KeyRelease(Key::KeyV), false), None);
+    }
 
     #[test]
     fn mac_automatic_maps_both_halves_of_alt_chords() {

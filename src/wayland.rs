@@ -115,7 +115,7 @@ async fn run(
                             1 => (0.0, y, (-1.0,0.0)),
                             2 => (w-1.0, y, (1.0,0.0)),
                             3 => (x, 0.0, (0.0,-1.0)),
-                            0 => continue,
+                            0 => (x,hgt-1.0,(0.0,1.0)),
                             _ => (x,hgt-1.0,(0.0,1.0)),
                         };
                         h.handle(EventType::MouseMove { x,y }, Some(delta));

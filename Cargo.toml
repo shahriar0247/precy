@@ -14,11 +14,17 @@ mdns-sd = "0.13"
 hostname = "0.4"
 directories = "6"
 hex = "0.4"
+sha2 = "0.10"
+hkdf = "0.12"
 rdev = { version = "0.5.3", features = ["serialize", "unstable_grab"] }
 enigo = "0.6"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "0.25", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 
 [patch.crates-io]
 rdev = { path = "vendor/rdev" }

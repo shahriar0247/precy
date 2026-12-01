@@ -18,7 +18,7 @@ pub type CFRunLoopSourceRef = id;
 pub type CFRunLoopRef = id;
 pub type CFRunLoopMode = id;
 pub type CGEventTapProxy = id;
-pub type CGEventRef = CGEvent;
+pub type CGEventRef = *mut c_void;
 
 // https://developer.apple.com/documentation/coregraphics/cgeventtapplacement?language=objc
 pub type CGEventTapPlacement = u32;
@@ -43,6 +43,7 @@ lazy_static! {
 pub type CGEventMask = u64;
 #[allow(non_upper_case_globals)]
 pub const kCGEventMaskForAllEvents: u64 = (1 << CGEventType::LeftMouseDown as u64)
+    + (1 << 14)
     + (1 << CGEventType::LeftMouseUp as u64)
     + (1 << CGEventType::RightMouseDown as u64)
     + (1 << CGEventType::RightMouseUp as u64)
@@ -84,10 +85,40 @@ extern "C" {
 }
 pub type QCallback = unsafe extern "C" fn(
     proxy: CGEventTapProxy,
-    _type: CGEventType,
+    _type: u32,
     cg_event: CGEventRef,
     user_info: *mut c_void,
 ) -> CGEventRef;
+
+pub unsafe fn convert_native(kind: u32, event: &CGEvent, keyboard: &mut Keyboard) -> Option<Event> {
+    if kind == 14 {
+        use cocoa::{appkit::NSEvent, base::nil};
+        use foreign_types::ForeignType;
+        let native = NSEvent::eventWithCGEvent_(nil, event.as_ptr().cast());
+        if native == nil || native.subtype() as u64 != 8 { return None; }
+        let data = native.data1() as u64;
+        let code = ((data >> 16) & 0xffff) as u32;
+        if ![0,1,2,3,7,16,17,18].contains(&code) { return None; }
+        let key = crate::rdev::Key::Unknown(0x10000 + code);
+        let event_type = match (data >> 8) & 0xff {
+            0x0a => EventType::KeyPress(key),
+            0x0b => EventType::KeyRelease(key),
+            _ => return None,
+        };
+        return Some(Event { event_type, time:SystemTime::now(), name:None });
+    }
+    let kind = match kind {
+        1 => CGEventType::LeftMouseDown, 2 => CGEventType::LeftMouseUp,
+        3 => CGEventType::RightMouseDown, 4 => CGEventType::RightMouseUp,
+        5 => CGEventType::MouseMoved, 6 => CGEventType::LeftMouseDragged,
+        7 => CGEventType::RightMouseDragged, 10 => CGEventType::KeyDown,
+        11 => CGEventType::KeyUp, 12 => CGEventType::FlagsChanged,
+        22 => CGEventType::ScrollWheel, 25 => CGEventType::OtherMouseDown,
+        26 => CGEventType::OtherMouseUp, 27 => CGEventType::OtherMouseDragged,
+        _ => return None,
+    };
+    convert(kind, event, keyboard)
+}
 
 pub unsafe fn convert(
     _type: CGEventType,

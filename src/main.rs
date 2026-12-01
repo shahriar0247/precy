@@ -1,5 +1,7 @@
+mod control;
 mod diagnostics;
 mod engine;
+mod files;
 mod layout;
 mod platform;
 mod shortcuts;
@@ -16,13 +18,14 @@ const INK: Color32 = Color32::from_rgb(224, 233, 246);
 const MUTED: Color32 = Color32::from_rgb(152, 169, 194);
 const ACCENT: Color32 = Color32::from_rgb(106, 222, 180);
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Config {
     port: u16,
     key: String,
     screens: Vec<Screen>,
     shortcuts: shortcuts::Profile,
+    shortcut_rules: Vec<shortcuts::Rule>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -31,6 +34,7 @@ impl Default for Config {
             key: hex::encode(rand::random::<[u8; 32]>()),
             screens: Vec::new(),
             shortcuts: shortcuts::Profile::default(),
+            shortcut_rules: Vec::new(),
         }
     }
 }
@@ -119,20 +123,36 @@ struct App {
     restart_after: Option<std::time::Instant>,
     tray_actions: std::sync::Arc<tray::Actions>,
     _tray: Option<tray::Tray>,
+    control: Option<control::Server>,
+    files: Option<files::Service>,
+    files_error: Option<String>,
 }
 
 impl App {
-    fn new(config: Config, role: Role, autostart: bool, context: egui::Context) -> Self {
+    fn new(
+        config: Config,
+        role: Role,
+        autostart: bool,
+        context: egui::Context,
+        backend: bool,
+    ) -> Self {
+        let control = control::Server::start(context.clone());
+        let file_service = files::Service::start(config.key.clone());
+        let files_error = file_service.as_ref().err().cloned();
         let discovery = ServiceDaemon::new().ok().and_then(|mdns| {
             let events = mdns.browse(wire::DISCOVERY).ok()?;
             Some((mdns, events))
         });
         let tray_actions = std::sync::Arc::new(tray::Actions::new(context));
-        let tray = tray::Tray::start(tray_actions.clone())
-            .map_err(|error| {
-                eprintln!("Precy: system tray unavailable: {error}");
-            })
-            .ok();
+        let tray = if backend {
+            None
+        } else {
+            tray::Tray::start(tray_actions.clone())
+                .map_err(|error| {
+                    eprintln!("Precy: system tray unavailable: {error}");
+                })
+                .ok()
+        };
         let mut app = Self {
             role,
             page: Page::Connection,
@@ -147,11 +167,14 @@ impl App {
             discovered: BTreeMap::new(),
             discovery,
             permission: platform::permissions(false),
-            notice: String::new(),
+            notice: control.as_ref().err().cloned().unwrap_or_default(),
             prompt: true,
             restart_after: None,
             tray_actions,
             _tray: tray,
+            control: control.ok(),
+            files: file_service.ok(),
+            files_error,
         };
         if autostart {
             app.start();
@@ -176,7 +199,12 @@ impl App {
         let key = self.config.key.clone();
         self.worker = match self.role {
             Role::Choose => None,
-            Role::Client => Some(engine::client(self.config.port, key, self.config.shortcuts)),
+            Role::Client => Some(engine::client(
+                self.config.port,
+                key,
+                self.config.shortcuts,
+                self.config.shortcut_rules.clone(),
+            )),
             Role::Host => {
                 if self.config.screens.is_empty() {
                     self.notice =
@@ -535,6 +563,7 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.worker = None;
+        self.files = None;
         if let Some((discovery, _)) = self.discovery.take() {
             let _ = discovery.shutdown();
         }
@@ -543,6 +572,7 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.poll();
         use std::sync::atomic::Ordering;
         if self.tray_actions.quit.swap(false, Ordering::Acquire) {
             self.worker = None;
@@ -552,6 +582,29 @@ impl eframe::App for App {
         if self.tray_actions.show.swap(false, Ordering::Acquire) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+        self.dashboard(ctx);
+    }
+}
+
+impl App {
+    fn poll(&mut self) {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(engine::Worker::is_finished)
+        {
+            self.notice = self.worker.as_ref().unwrap().status.lock().unwrap().clone();
+            self.worker = None;
+        }
+        while let Some(request) = self
+            .control
+            .as_ref()
+            .and_then(|server| server.requests.try_recv().ok())
+        {
+            let response = self.control_command(&request.command, request.arguments);
+            let _ = request.response.send(response);
         }
         if self.prompt {
             self.prompt = false;
@@ -604,12 +657,240 @@ impl eframe::App for App {
                 }
             }
         }
-        ctx.request_repaint_after(Duration::from_millis(250));
-        self.dashboard(ctx);
     }
-}
 
-impl App {
+    fn control_command(
+        &mut self,
+        command: &str,
+        arguments: serde_json::Value,
+    ) -> serde_json::Value {
+        use serde_json::json;
+        if [
+            "start",
+            "stop",
+            "quit",
+            "request_permissions",
+            "set_layout",
+            "settings",
+            "send_file",
+            "cancel_file",
+        ]
+        .contains(&command)
+        {
+            diagnostics::event("control.command", json!({"command":command}));
+        }
+        match command {
+            "status" => json!({
+                "running": self.worker.is_some(),
+                "role": match self.role { Role::Host => "host", Role::Client => "client", Role::Choose => "choose" },
+                "status": self.worker.as_ref().map(|worker| worker.status.lock().unwrap().clone()),
+                "permissions": self.permission,
+                "local_display": {"w":self.size.0,"h":self.size.1},
+                "screens": self.config.screens,
+                "shortcuts": self.config.shortcuts,
+                "shortcut_rules":self.config.shortcut_rules,
+                "file_service_error":self.files_error,
+                "connections":self.worker.as_ref().map(|worker| worker.connections.lock().unwrap().clone()).unwrap_or_default(),
+            }),
+            "stop" => {
+                self.restart_after = None;
+                self.worker = None;
+                json!({"stopped":true})
+            }
+            "set_role" => {
+                if self.worker.is_some() {
+                    return json!({"error":"Stop the session before changing roles"});
+                }
+                self.role = match arguments["role"].as_str() {
+                    Some("host") => Role::Host,
+                    Some("client") => Role::Client,
+                    Some("choose") => Role::Choose,
+                    _ => return json!({"error":"Unknown role"}),
+                };
+                self.page = Page::Connection;
+                json!({"changed":true})
+            }
+            "quit" => {
+                self.worker = None;
+                self.files = None;
+                self.restart_after = None;
+                self.tray_actions
+                    .quit
+                    .store(true, std::sync::atomic::Ordering::Release);
+                json!({"quitting":true})
+            }
+            "start" => {
+                let role = match arguments["role"].as_str() {
+                    Some("host") => Role::Host,
+                    Some("client") => Role::Client,
+                    _ => return json!({"error":"role must be host or client"}),
+                };
+                if self.worker.is_some() {
+                    return json!({"error":"Stop the current session first"});
+                }
+                if role == Role::Host && self.config.screens.is_empty() {
+                    return json!({"error":"Add a client screen before starting the host"});
+                }
+                self.role = role;
+                self.start();
+                json!({"start_requested":true})
+            }
+            "permissions" => {
+                self.permission = platform::permissions(false);
+                json!({"status":self.permission,"process":"gui"})
+            }
+            "request_permissions" => {
+                self.permission = platform::permissions(true);
+                platform::show_permission_settings();
+                #[cfg(target_os = "linux")]
+                if platform::wayland() && self.worker.is_some() {
+                    self.worker = None;
+                    self.restart_after =
+                        Some(std::time::Instant::now() + Duration::from_millis(450));
+                }
+                diagnostics::event("permissions.requested", json!({"status":self.permission}));
+                json!({"status":self.permission,"process":"gui"})
+            }
+            "layout" => json!({"screens":self.config.screens}),
+            "files" => {
+                let received = files::received_files();
+                let error = self
+                    .files_error
+                    .clone()
+                    .or_else(|| received.as_ref().err().cloned());
+                json!({"transfers":self.files.as_ref().map(|files| files.transfers.lock().unwrap().clone()).unwrap_or_default(),"received":received.unwrap_or_default(),"error":error})
+            }
+            "open_received_folder" => match files::open_received_folder() {
+                Ok(()) => json!({"opened":true}),
+                Err(error) => json!({"error":error}),
+            },
+            "send_file" => {
+                let Some(path) = arguments["path"].as_str() else {
+                    return json!({"error":"path is required"});
+                };
+                let Some(host) = arguments["host"].as_str() else {
+                    return json!({"error":"host is required"});
+                };
+                match self
+                    .files
+                    .as_mut()
+                    .ok_or("File service is unavailable".to_string())
+                    .and_then(|files| files.send(path.into(), host.into()))
+                {
+                    Ok(id) => json!({"id":id}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            "cancel_file" => {
+                match self
+                    .files
+                    .as_ref()
+                    .ok_or("File service is unavailable".to_string())
+                    .and_then(|files| files.cancel(arguments["id"].as_str().unwrap_or("")))
+                {
+                    Ok(()) => json!({"cancelled":true}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            "settings" => {
+                if self.worker.is_some() {
+                    return json!({"error":"Stop the session before changing settings"});
+                }
+                let mut changed = self.config.clone();
+                if let Some(profile) = arguments.get("shortcuts") {
+                    let Ok(profile) = serde_json::from_value(profile.clone()) else {
+                        return json!({"error":"Invalid shortcut profile"});
+                    };
+                    changed.shortcuts = profile;
+                }
+                if let Some(rules) = arguments.get("shortcut_rules") {
+                    let Ok(rules) = serde_json::from_value::<Vec<shortcuts::Rule>>(rules.clone())
+                    else {
+                        return json!({"error":"Invalid key overrides"});
+                    };
+                    let mut sources = Vec::new();
+                    if rules.len() > 64
+                        || rules.iter().any(|rule| {
+                            if sources.contains(&rule.from) {
+                                true
+                            } else {
+                                sources.push(rule.from);
+                                false
+                            }
+                        })
+                    {
+                        return json!({"error":"Use at most 64 overrides, with one rule per source key"});
+                    }
+                    changed.shortcut_rules = rules;
+                }
+                if let Some(key) = arguments.get("key") {
+                    let Some(key) = key.as_str() else {
+                        return json!({"error":"Invalid pairing key"});
+                    };
+                    if key.len() != 64 || hex::decode(key).is_err() {
+                        return json!({"error":"Pairing key must contain 64 hexadecimal characters"});
+                    }
+                    changed.key = key.into();
+                }
+                if let Err(error) = changed.save() {
+                    return json!({"error":error.to_string()});
+                }
+                let key_changed = changed.key != self.config.key;
+                self.config = changed;
+                if key_changed {
+                    self.files = None;
+                    let service = files::Service::start(self.config.key.clone());
+                    self.files_error = service.as_ref().err().cloned();
+                    self.files = service.ok();
+                }
+                json!({"saved":true})
+            }
+            "set_layout" => {
+                let Ok(screens) =
+                    serde_json::from_value::<Vec<Screen>>(arguments["screens"].clone())
+                else {
+                    return json!({"error":"screens must be an array of screen objects"});
+                };
+                if screens.len() > 16
+                    || screens.iter().any(|screen| {
+                        screen.name.is_empty()
+                            || screen.name.len() > 253
+                            || screen.port == 0
+                            || [screen.x, screen.y, screen.w, screen.h]
+                                .iter()
+                                .any(|value| !value.is_finite())
+                            || !(100.0..=16384.0).contains(&screen.w)
+                            || !(100.0..=16384.0).contains(&screen.h)
+                            || screen.x.abs() > 65536.0
+                            || screen.y.abs() > 65536.0
+                    })
+                {
+                    return json!({"error":"Invalid screen dimensions, address or port"});
+                }
+                let mut changed = Config::read().unwrap_or_else(|_| self.config.clone());
+                changed.screens = screens;
+                if let Err(error) = changed.save() {
+                    return json!({"error":error.to_string()});
+                }
+                let restart = self.worker.is_some() && self.role == Role::Host;
+                if restart {
+                    self.worker = None;
+                }
+                self.config = changed;
+                self.selected = None;
+                if restart && !self.config.screens.is_empty() {
+                    self.start();
+                }
+                diagnostics::event(
+                    "layout.control_updated",
+                    json!({"screen_count": self.config.screens.len()}),
+                );
+                json!({"screens":self.config.screens,"restarted":restart})
+            }
+            _ => json!({"error":"Unknown application command"}),
+        }
+    }
+
     fn dashboard(&mut self, ctx: &egui::Context) {
         let reading = self
             .worker
@@ -800,16 +1081,7 @@ impl App {
         ui.heading("Input permissions");
         ui.label(&self.permission);
         if ui.button("Check or request permission").clicked() {
-            self.permission = platform::permissions(true);
-            diagnostics::event(
-                "permissions.requested",
-                serde_json::json!({"status": self.permission}),
-            );
-            #[cfg(target_os = "linux")]
-            if platform::wayland() && self.worker.is_some() {
-                self.worker = None;
-                self.restart_after = Some(std::time::Instant::now() + Duration::from_millis(450));
-            }
+            self.control_command("request_permissions", serde_json::json!({}));
         }
     }
 }
@@ -819,11 +1091,13 @@ fn run() -> Result<(), String> {
     let mut role = Role::Choose;
     let mut args = std::env::args().skip(1);
     let mut probe = None;
+    let mut backend = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--client" => role = Role::Client,
             "--host" => role = Role::Host,
             "--mcp" => return diagnostics::serve().map_err(|error| error.to_string()),
+            "--backend" => backend = true,
             "--probe" => {
                 let host = args.next().ok_or("Expected a hostname or IPv4 address")?;
                 probe = Some(host);
@@ -846,8 +1120,40 @@ fn run() -> Result<(), String> {
         return engine::probe(&host, config.port, &config.key);
     }
     let autostart = role != Role::Choose;
+    let lock_path = config_path().with_file_name("instance.lock");
+    if let Some(parent) = lock_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let _instance_lock = options.open(lock_path).map_err(|error| error.to_string())?;
+    _instance_lock
+        .try_lock()
+        .map_err(|_| "Precy is already running for this configuration")?;
+    if control::call("status", serde_json::json!({})).is_ok() {
+        return Err("Precy is already running. Open it from the system tray.".into());
+    }
+    if backend {
+        let mut app = App::new(config, role, autostart, egui::Context::default(), true);
+        while !app
+            .tray_actions
+            .quit
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            app.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        eframe::App::on_exit(&mut app, None);
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_visible(!backend)
             .with_app_id("app.precy.kvm")
             .with_icon(egui::IconData {
                 rgba: tray::RGBA.to_vec(),
@@ -868,6 +1174,7 @@ fn run() -> Result<(), String> {
                 role,
                 autostart,
                 creation.egui_ctx.clone(),
+                backend,
             )))
         }),
     )

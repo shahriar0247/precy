@@ -3,28 +3,33 @@ use crate::macos::common::*;
 use crate::rdev::{Event, ListenError};
 use cocoa::base::nil;
 use cocoa::foundation::NSAutoreleasePool;
-use core_graphics::event::{CGEventTapLocation, CGEventType};
+use core_graphics::event::{CGEvent, CGEventTapLocation};
+use foreign_types::ForeignType;
 use std::os::raw::c_void;
 
-static mut GLOBAL_CALLBACK: Option<Box<dyn FnMut(Event)>> = None;
+thread_local! {
+    static CALLBACK: std::cell::RefCell<Option<Box<dyn FnMut(Event)>>> = std::cell::RefCell::new(None);
+}
 
 #[link(name = "Cocoa", kind = "framework")]
 extern "C" {}
 
 unsafe extern "C" fn raw_callback(
     _proxy: CGEventTapProxy,
-    _type: CGEventType,
+    _type: u32,
     cg_event: CGEventRef,
     _user_info: *mut c_void,
 ) -> CGEventRef {
-    // println!("Event ref {:?}", cg_event_ptr);
-    // let cg_event: CGEvent = transmute_copy::<*mut c_void, CGEvent>(&cg_event_ptr);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process_event(_type, cg_event))).unwrap_or(cg_event)
+}
+
+unsafe fn process_event(_type: u32, cg_event: CGEventRef) -> CGEventRef {
+    if cg_event.is_null() { return cg_event; }
+    let borrowed = std::mem::ManuallyDrop::new(CGEvent::from_ptr(cg_event.cast()));
     let opt = KEYBOARD_STATE.lock();
     if let Ok(mut keyboard) = opt {
-        if let Some(event) = convert(_type, &cg_event, &mut keyboard) {
-            if let Some(callback) = &mut GLOBAL_CALLBACK {
-                callback(event);
-            }
+        if let Some(event) = convert_native(_type, &borrowed, &mut keyboard) {
+            CALLBACK.with(|slot| { if let Some(callback) = slot.borrow_mut().as_mut() { callback(event); } });
         }
     }
     // println!("Event ref END {:?}", cg_event_ptr);
@@ -37,7 +42,7 @@ where
     T: FnMut(Event) + 'static,
 {
     unsafe {
-        GLOBAL_CALLBACK = Some(Box::new(callback));
+        CALLBACK.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
         let _pool = NSAutoreleasePool::new(nil);
         let tap = CGEventTapCreate(
             CGEventTapLocation::HID, // HID, Session, AnnotatedSession,

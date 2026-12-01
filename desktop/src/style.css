@@ -1,0 +1,373 @@
+:root {
+  font-family:
+    Inter,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  color: #e9edf0;
+  background: #111518;
+  font-synthesis: none;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button,
+select {
+  cursor: pointer;
+}
+button {
+  border: 1px solid #364147;
+  border-radius: 9px;
+  background: #232c31;
+  color: #ecf1f2;
+  padding: 10px 15px;
+  transition: background 0.15s;
+}
+button:hover {
+  background: #334047;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid #83dbb5;
+  outline-offset: 3px;
+}
+.app {
+  display: flex;
+  min-height: 100vh;
+}
+aside {
+  width: 218px;
+  flex-shrink: 0;
+  padding: 30px 19px;
+  background: #171d21;
+  border-right: 1px solid #293238;
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  inset: 0 auto 0 0;
+}
+.brand {
+  font-size: 27px;
+  font-weight: 650;
+  letter-spacing: -1px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.brand-symbol {
+  background: #93deb9;
+  color: #14281f;
+  border-radius: 10px;
+  padding: 1px 8px;
+  font-size: 29px;
+}
+.nav-label {
+  font-size: 10px;
+  letter-spacing: 1.4px;
+  color: #788991;
+  margin: 45px 10px 13px;
+}
+nav {
+  display: grid;
+  gap: 6px;
+}
+nav button {
+  text-align: left;
+  background: transparent;
+  border: 0;
+  color: #a2b1b8;
+  padding: 13px 15px;
+}
+nav button.selected {
+  background: #293b35;
+  color: #c0f0d6;
+}
+.sidebar-bottom {
+  margin-top: auto;
+  color: #83969f;
+  font-size: 12px;
+  padding: 20px 5px;
+}
+.dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7f8d94;
+  margin-right: 8px;
+}
+.dot.good {
+  background: #8bdbaf;
+}
+main {
+  margin-left: 218px;
+  padding: 40px;
+  max-width: 1500px;
+  width: calc(100% - 218px);
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 34px;
+}
+.eyebrow {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1.6px;
+  color: #859a9e;
+}
+h1 {
+  font-size: 34px;
+  letter-spacing: -1px;
+  margin: 7px 0;
+}
+h2 {
+  font-size: 20px;
+  letter-spacing: -0.4px;
+  font-weight: 560;
+  margin: 8px 0;
+}
+h3 {
+  font-size: 17px;
+  font-weight: 560;
+  margin: 16px 0 6px;
+}
+p {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #9aacb4;
+  margin: 8px 0;
+}
+.session-label {
+  font-size: 12px;
+  border: 1px solid #35433e;
+  padding: 9px 12px;
+  border-radius: 24px;
+  color: #b8c9c2;
+}
+.card {
+  background: #1b2328;
+  border: 1px solid #303b41;
+  border-radius: 14px;
+  padding: 23px;
+  margin-bottom: 17px;
+}
+.session {
+  background: linear-gradient(120deg, #243a32, #1b292b);
+  border-color: #39564a;
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: center;
+  padding: 28px;
+}
+.session-actions {
+  display: grid;
+  gap: 10px;
+  min-width: 180px;
+}
+.primary {
+  background: #a6e1c1;
+  color: #163123;
+  border-color: #a6e1c1;
+  font-weight: 600;
+}
+.primary:hover {
+  background: #bdebd1;
+}
+.section-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  margin: 25px 0 15px;
+}
+.section-heading button {
+  background: transparent;
+  font-size: 12px;
+}
+.computer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+  gap: 16px;
+}
+.monitor-icon {
+  width: 49px;
+  height: 33px;
+  border: 2px solid #91b7a5;
+  border-radius: 5px;
+  position: relative;
+  margin: 5px 0 23px;
+}
+.monitor-icon:after {
+  content: "";
+  position: absolute;
+  bottom: -9px;
+  left: 14px;
+  width: 17px;
+  height: 6px;
+  border-bottom: 2px solid #91b7a5;
+}
+.detail-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #90a29f;
+  margin-top: 25px;
+  border-top: 1px solid #303b41;
+  padding-top: 14px;
+}
+.empty {
+  text-align: center;
+  padding: 35px;
+}
+.error {
+  background: #422a2c;
+  color: #ffd9db;
+  border: 1px solid #815154;
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  font-size: 13px;
+}
+.error button {
+  padding: 0 6px;
+  background: transparent;
+  border: 0;
+}
+.screen-map {
+  height: 260px;
+  position: relative;
+  overflow: hidden;
+  background-color: #182125;
+  background-image: radial-gradient(#39454b 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.map-origin,
+.map-screen {
+  position: absolute;
+  border: 1px solid #739b88;
+  border-radius: 8px;
+  background: #223c32;
+  width: 140px;
+  height: 85px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 8px;
+  word-break: break-all;
+}
+.map-origin {
+  border-color: #5d6b73;
+  background: #26323b;
+}
+.map-screen {
+  touch-action: none;
+  cursor: grab;
+  min-width: 0;
+}
+.map-screen:active {
+  cursor: grabbing;
+}
+.map-screen small {
+  color: #9ac0ad;
+  margin-top: 8px;
+}
+.screen-editor {
+  display: flex;
+  gap: 12px;
+  align-items: end;
+  flex-wrap: wrap;
+  padding: 18px;
+}
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11px;
+  color: #a0b1bb;
+}
+input,
+select {
+  border: 1px solid #3b4a52;
+  color: #e9edf0;
+  background: #151e23;
+  border-radius: 7px;
+  padding: 10px;
+  max-width: 100%;
+}
+input[type="number"] {
+  width: 76px;
+}
+.address {
+  flex: 1;
+  min-width: 150px;
+}
+.danger {
+  color: #efb6b7;
+}
+.add-computer {
+  display: flex;
+  align-items: end;
+  gap: 14px;
+}
+.add-computer label {
+  flex: 1;
+}
+.settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+}
+.button-row {
+  display: flex;
+  gap: 9px;
+}
+@media (max-width: 950px) {
+  aside {
+    width: 175px;
+  }
+  main {
+    margin-left: 175px;
+    width: calc(100% - 175px);
+    padding: 26px;
+  }
+  .session,
+  .settings-row {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .session-actions {
+    display: flex;
+    min-width: 0;
+  }
+  header {
+    gap: 15px;
+  }
+  .session-label {
+    white-space: nowrap;
+  }
+}

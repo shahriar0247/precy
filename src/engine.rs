@@ -53,10 +53,12 @@ pub struct Worker {
     pub connections: Arc<Mutex<Vec<Connection>>>,
 }
 
+#[derive(Clone, serde::Serialize)]
 pub struct Connection {
     pub name: String,
     pub address: Option<SocketAddr>,
     pub online: bool,
+    pub can_inject: bool,
 }
 impl Worker {
     fn new() -> Self {
@@ -70,6 +72,12 @@ impl Worker {
     }
 }
 impl Worker {
+    pub fn is_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(thread::JoinHandle::is_finished)
+    }
+
     pub fn update_layout(&self, screens: &[Screen]) {
         if let Some(layout) = &self.layout {
             *layout.lock().unwrap() = Some(screens.to_vec());
@@ -103,12 +111,21 @@ fn spawn(
     worker
 }
 
-pub fn client(port: u16, key: String, shortcuts: crate::shortcuts::Profile) -> Worker {
+pub fn client(
+    port: u16,
+    key: String,
+    shortcuts: crate::shortcuts::Profile,
+    rules: Vec<crate::shortcuts::Rule>,
+) -> Worker {
     spawn(move |stop, status| {
+        let _activity = platform::latency_activity();
         let wire = Wire::new(port, &key)?;
         let (width, height) = display();
         let permission = platform::permissions(false);
         let mut injector = platform::Injector::new();
+        let mut mapper = crate::shortcuts::Mapper::new(shortcuts, rules);
+        let mut injection_errors = std::collections::HashSet::new();
+        let injection_status = status.clone();
         let mdns = ServiceDaemon::new().map_err(|err| err.to_string())?;
         let host = hostname();
         let label = host.split('.').next().unwrap_or("precy");
@@ -130,10 +147,6 @@ pub fn client(port: u16, key: String, shortcuts: crate::shortcuts::Profile) -> W
             serde_json::json!({"port": port, "permissions": permission}),
         );
         *status.lock().unwrap() = waiting.clone();
-        #[cfg(target_os = "linux")]
-        if platform::wayland() {
-            injector.prepare();
-        }
         run_client_link(
             wire,
             (width, height),
@@ -142,8 +155,25 @@ pub fn client(port: u16, key: String, shortcuts: crate::shortcuts::Profile) -> W
             waiting,
             &permission,
             |event| match event {
-                Some(event) => injector.apply(&shortcuts.map(event, cfg!(target_os = "macos"))),
-                None => injector.release(),
+                Some(event) => {
+                    if let Some(event) = mapper.event(event, cfg!(target_os = "macos")) {
+                        if let Err(error) = injector.apply(&event) {
+                            if injection_errors.len() < 16 && injection_errors.insert(error.clone())
+                            {
+                                *injection_status.lock().unwrap() =
+                                    format!("Input injection failed. {error}");
+                                crate::diagnostics::event(
+                                    "injection.failed",
+                                    serde_json::json!({}),
+                                );
+                            }
+                        }
+                    }
+                }
+                None => {
+                    injector.release();
+                    mapper.clear();
+                }
             },
         );
         let _ = mdns.shutdown();
@@ -188,6 +218,7 @@ fn run_client_link(
                             width,
                             height,
                             ack,
+                            can_inject: platform::injection_available(),
                         },
                     );
                 }
@@ -241,6 +272,7 @@ fn run_client_link(
                             width,
                             height,
                             ack,
+                            can_inject: platform::injection_available(),
                         },
                     );
                 }
@@ -258,6 +290,7 @@ struct Peer {
     addr: SocketAddr,
     candidates: Vec<SocketAddr>,
     challenge: Option<Session>,
+    can_inject: bool,
     reply: Option<Instant>,
     seq: u64,
     size: (u32, u32),
@@ -352,6 +385,7 @@ impl Host {
     }
 
     fn handle(&mut self, event: EventType, portal_delta: Option<(f64, f64)>) -> bool {
+        let event = platform::wire_event(event);
         if !self.enabled {
             return true;
         }
@@ -417,7 +451,7 @@ impl Host {
                 }
             } else if self.blocked_until <= Instant::now() {
                 for (index, peer) in self.peers.iter_mut().enumerate() {
-                    if !peer.online() {
+                    if !peer.online() || !peer.can_inject {
                         continue;
                     }
                     let Some(side) = peer.screen.portal(
@@ -540,6 +574,7 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
     let connections = Arc::new(Mutex::new(Vec::new()));
     let reports = connections.clone();
     let mut worker = spawn(move |stop, status| {
+        let _activity = platform::latency_activity();
         let mut wire = Wire::new(0, &secret)?;
         let mut peers = Vec::new();
         let mut unresolved = Vec::new();
@@ -565,6 +600,7 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                     addr,
                     candidates,
                     challenge: None,
+                    can_inject: false,
                     reply: None,
                     seq: 0,
                     size: (1, 1),
@@ -644,6 +680,7 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                             width,
                             height,
                             ack,
+                            can_inject,
                         },
                     )) = received
                     else {
@@ -671,6 +708,7 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                         peer.seq = 0;
                     }
                     if seq > peer.seq {
+                        peer.can_inject = can_inject;
                         peer.addr = addr;
                         peer.seq = seq;
                         peer.reply = Some(Instant::now());
@@ -686,7 +724,7 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                 }
                 if let Some(active) = &h.active {
                     let peer = &h.peers[active.peer];
-                    if !peer.online() || peer.events.len() > 512 {
+                    if !peer.online() || !peer.can_inject || peer.events.len() > 512 {
                         h.release_position = Some(active.anchor);
                         h.leave();
                         eprintln!("Precy: control returned after losing the client connection");
@@ -702,12 +740,12 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                                 events: peer.events.iter().take(32).copied().collect(),
                             },
                         );
-                    } else if ticks % 100 == 0 {
+                    } else if ticks.is_multiple_of(100) {
                         let attempt = (ticks / 100) as usize % peer.candidates.len();
                         wire.send(peer.candidates[attempt], &Packet::Hello);
                     }
                 }
-                if ticks % 250 == 0 {
+                if ticks.is_multiple_of(250) {
                     *reports.lock().unwrap() = h
                         .peers
                         .iter()
@@ -715,11 +753,13 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                             name: peer.screen.name.clone(),
                             address: Some(peer.addr),
                             online: peer.online(),
+                            can_inject: peer.can_inject,
                         })
                         .chain(unresolved.iter().map(|name| Connection {
                             name: name.clone(),
                             address: None,
                             online: false,
+                            can_inject: false,
                         }))
                         .collect();
                     let mut message = status.lock().unwrap();
@@ -822,6 +862,47 @@ pub fn probe(address: &str, port: u16, secret: &str) -> Result<(), String> {
     Err(format!("No authenticated UDP response from {addr}"))
 }
 
+pub fn benchmark(address: &str, port: u16, secret: &str) -> Result<serde_json::Value, String> {
+    let addr = (address, port)
+        .to_socket_addrs()
+        .map_err(|error| error.to_string())?
+        .find(SocketAddr::is_ipv4)
+        .ok_or("No IPv4 address resolved")?;
+    let mut samples = Vec::new();
+    for _ in 0..100 {
+        let mut wire = Wire::new(0, secret)?;
+        let sent = Instant::now();
+        wire.send(addr, &Packet::Hello);
+        while sent.elapsed() < Duration::from_millis(100) {
+            if let Ok(Some((sender, _, _, Packet::Ready { host, .. }))) = wire.receive() {
+                if sender == addr && host == wire.session {
+                    samples.push(sent.elapsed().as_secs_f64() * 1000.0);
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_micros(100));
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    if samples.is_empty() {
+        return Err(
+            "No authenticated response. Stop any active host before benchmarking the idle client."
+                .into(),
+        );
+    }
+    samples.sort_by(f64::total_cmp);
+    let percentile =
+        |fraction: f64| samples[((samples.len() - 1) as f64 * fraction).round() as usize];
+    let report = serde_json::json!({
+        "measurement":"authenticated UDP ready-response RTT; excludes input injection and video",
+        "attempts":100, "responses":samples.len(), "lost":100-samples.len(),
+        "median_ms":percentile(0.5), "p95_ms":percentile(0.95), "p99_ms":percentile(0.99),
+        "max_ms":samples.last(), "peer":addr.to_string(),
+    });
+    crate::diagnostics::event("benchmark.completed", report.clone());
+    Ok(report)
+}
+
 /// Exercise the production receiver without input injection or LAN discovery.
 pub fn check_loopback() -> Result<(), String> {
     let key = hex::encode(rand::random::<[u8; 32]>());
@@ -866,6 +947,41 @@ pub fn check_loopback() -> Result<(), String> {
     }
     sender.send(address, &packet);
     loopback_ready(&sender, address, 1, wait)?;
+    let release = Transition {
+        id: 2,
+        event: EventType::KeyRelease(Key::KeyA),
+        position: None,
+    };
+    let button = Transition {
+        id: 3,
+        event: EventType::ButtonPress(rdev::Button::Left),
+        position: None,
+    };
+    // Lose transition 2, deliver 3 out of order, then retransmit the ordered
+    // batch including the already acknowledged transition 1.
+    sender.send(
+        address,
+        &Packet::Input {
+            challenge,
+            position: None,
+            events: vec![button],
+        },
+    );
+    loopback_ready(&sender, address, 1, wait)?;
+    sender.send(
+        address,
+        &Packet::Input {
+            challenge,
+            position: None,
+            events: vec![transition, release, button],
+        },
+    );
+    loopback_ready(&sender, address, 3, wait)?;
+    if delivered.recv_timeout(wait).ok() != Some(Some(release.event))
+        || delivered.recv_timeout(wait).ok() != Some(Some(button.event))
+    {
+        return Err("Client failed ordered recovery after a lost transition".into());
+    }
     if delivered.recv_timeout(wait).ok() != Some(None) {
         return Err("Client repeated the transition or failed to release on timeout".into());
     }

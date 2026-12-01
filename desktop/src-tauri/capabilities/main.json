@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Local Precy window events and desktop window controls",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

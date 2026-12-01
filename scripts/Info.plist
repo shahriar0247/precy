@@ -7,8 +7,8 @@
   <key>CFBundleName</key><string>Precy</string>
   <key>CFBundleIconFile</key><string>Precy.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>NSLocalNetworkUsageDescription</key><string>Precy discovers nearby computers and shares keyboard and mouse input.</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Precy connects to your computers to share input and transfer encrypted files.</string>
   <key>NSBonjourServices</key><array><string>_precy-kvm._udp</string></array>
 </dict>
 </plist>

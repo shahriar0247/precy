@@ -30,6 +30,7 @@ pub enum Packet {
         width: u32,
         height: u32,
         ack: u64,
+        can_inject: bool,
     },
     Input {
         challenge: Session,
