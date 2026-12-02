@@ -383,3 +383,64 @@ and proposed-development list.
 - Added an explicit Linux maintainer capture mode with fixed output names. It refuses to attach to another running engine, and restores viewer preferences before exiting. Normal sessions cannot invoke capture without the CLI-configured directory.
 - Validation: Linux release desktop build and full native gallery capture passed; macOS desktop `cargo check --locked` passed. Documentation link/anchor and image checks passed; new YAML files parsed successfully; Rust formatting and diff checks passed. All five published images were inspected for private information.
 - Linux was restored as host with its Mac feed reopened after capture. Application feature development and broader physical acceptance remain tracked separately above.
+
+## Clipboard reliability work, 2026-12-02
+
+The earlier build had no text clipboard synchronization. Its only clipboard
+feature was explicit file-list paste in Files. This Linux session is GNOME on
+Wayland; `wayland-info` exposes data-device and primary-selection interfaces but
+no data-control manager. The existing clipboard library's data-control path
+therefore cannot provide GNOME-native background clipboard access.
+
+Added opt-in sharing with one IPv4 peer on TCP 42431, using a fresh receiver
+challenge, a clipboard-specific HKDF domain, encrypted bounded frames, final
+clipboard-application acknowledgments, retries, and duplicate suppression.
+Logical revisions plus a deterministic tie-breaker resolve concurrent copies;
+local changes observed during a transfer are retained. File batches use the
+existing resumable, SHA-256-verified transfer payload before publishing local
+clipboard paths. Data-control is used where available; other Wayland sessions
+use the Clipboard portal with a RemoteDesktop session requesting no input
+devices. Config, IPC status, and diagnostics do not include clipboard text.
+
+Verification in this workspace:
+
+- `cargo test --locked --lib`: **38 passed**, one human-interactive test ignored
+  in the normal suite. Clipboard coverage includes Unicode/empty/1 MiB text,
+  copied-file bytes and URI decoding, partial-file resume, wrong keys, replayed
+  sessions, malformed/truncated frames, rejected formats and limits, failed OS
+  writes, duplicate retries, local-copy races (including between polling ticks),
+  concurrent-copy convergence, echo suppression, and bounded portal pipes.
+  These tests use synthetic clipboard access and temporary fixture directories.
+- The separate ignored `live_portal_permission_and_shutdown` test **passed** on
+  this real GNOME session after human approval. It verified granted clipboard
+  access and prompt session shutdown, without reading selection bytes or
+  replacing the user's clipboard. A prior attempt timed out waiting for approval;
+  an initial readiness assertion was corrected to distinguish permission from
+  the explicit-paste selection state. Neither earlier attempt is claimed as a
+  passing clipboard workflow.
+- React production build and both existing frontend tests passed. The Firefox
+  `scripts/check-clipboard-ui.js` check passed required-peer, file opt-in,
+  enable/disable, active-setting locks, status counters, and manual-send controls
+  using mock Tauri IPC; no browser page errors occurred during that check.
+- Linux desktop `cargo check --locked --manifest-path desktop/src-tauri/Cargo.toml`
+  and Windows engine `cargo check --locked --target x86_64-pc-windows-msvc`
+  passed. Existing vendored rdev mutable-static warnings remain.
+
+- Native macOS `cargo test --locked --lib`: **36 passed**, using an isolated
+  source copy reached through the saved SSH alias. The native macOS desktop
+  `cargo check --locked --manifest-path desktop/src-tauri/Cargo.toml` also passed.
+  These are synthetic tests and compile checks, not Finder/NSPasteboard
+  acceptance. The installed Mac app was not changed.
+
+Still unverified: physical text and file-manager paste in both directions,
+Finder/Explorer interoperability, actual GNOME selection reads/writes,
+permission revocation during transfer, and sustained native clipboard activity.
+The permission test is not evidence that remote paste works. The new source
+changes are not installed on either machine by this work.
+
+Reproduce the synthetic checks with `cargo test --locked --lib`. Run the ignored
+permission test only in an interactive Wayland desktop and approve its dialog.
+For the UI fixture, start the Vite dev server, open it in an isolated Firefox
+`playwright-cli` session, and run
+`playwright-cli -s=<session> run-code --filename=scripts/check-clipboard-ui.js`.
+Keep real clipboard contents out of bug reports and test logs.

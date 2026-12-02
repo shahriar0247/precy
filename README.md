@@ -154,11 +154,44 @@ Mac integration uses [BetterDisplay's CLI](https://betterdisplay.pro/guide/integ
 
 Mac's tested preset uses logical dimensions: 1920×1080 can have a 3840×2160 HiDPI backing surface. Forced non-HiDPI mode selection was rejected by the tested provider and is not enabled in this release. Mac creation/removal has live evidence; Linux/Windows provider workflows remain unverified.
 
+## Clipboard sharing
+
+Clipboard sharing is off by default. In **Settings → Clipboard sharing**, enter
+one trusted peer's IPv4 address and enable sharing on **both computers**, using
+the same pairing key. Copy new plain text to share it automatically, or click
+**Share clipboard now** to send the existing clipboard. Text is limited to 1 MiB.
+Sharing stays active while Precy is open, independently of the input session.
+Disable it before copying anything you do not want shared.
+
+Enable **Also share copied files** on both computers for file-manager copy/paste.
+Up to 16 regular files totaling 1 GiB transfer into
+`Downloads/Precy/Clipboard/<batch>/`. The receiving clipboard gets local file
+references only after every file passes SHA-256 verification. Interrupted files
+resume on retry; originals are never removed, including for a Cut operation.
+Folders, clipboard images, rich text formatting, and multi-peer sharing are not
+supported. Downloaded files remain on disk until you remove them.
+
+Clipboard traffic uses TCP **42431**, fresh session keys, acknowledgments,
+retries, duplicate suppression, and deterministic ordering for concurrent copies.
+The settings page shows delivery/access errors and sent/received counts without
+clipboard contents. Both peers must run a build with clipboard sharing support.
+
+On Linux Wayland, data-control is used where available. GNOME instead uses the
+**Clipboard portal** with a user-approved RemoteDesktop session requesting no
+keyboard or pointer devices. Approve the desktop sharing/clipboard dialog.
+Denial, revocation, or an unsupported portal produces an access error; disable
+and enable sharing to request permission again. Switching to X11 is not required.
+The Files tab's **Paste copied files** can request the same portal access without
+enabling network sharing; after approving its first prompt, press Paste again.
+
+Automated tests cover protocol and recovery behavior. Live GNOME permission and
+physical two-computer paste verification are tracked in [VERIFICATION.md](VERIFICATION.md).
+
 ## Privacy and diagnostics
 
-Input uses UDP 42427, files TCP 42428, and video TCP 42429. Discovery advertises computer name, port and display dimensions. Allow these ports on your trusted LAN; do not expose them to the public Internet.
+Input uses UDP 42427, files TCP 42428, video TCP 42429, and opt-in clipboard sharing TCP 42431. Discovery advertises computer name, port and display dimensions. Allow these ports on your trusted LAN; do not expose them to the public Internet.
 
-XChaCha20-Poly1305 authenticates and encrypts traffic. Files and video use fresh, domain-separated HKDF session keys. Anyone with your pairing key is trusted to connect; protect and rotate it. Pairing uses a shared key rather than identity certificates.
+XChaCha20-Poly1305 authenticates and encrypts traffic. Files, video, and clipboard sharing use fresh, domain-separated HKDF session keys. Anyone with your pairing key is trusted to connect; protect and rotate it. Pairing uses a shared key rather than identity certificates.
 
 Rotating JSON Lines diagnostics live alongside `config.json`: a 2 MiB current log and one previous file. They record lifecycle, permissions, connections, failures and bounded performance metadata. They exclude pairing secrets, typed input, clipboard contents and file contents. Crash records include location and a bounded backtrace without the panic payload.
 
@@ -213,7 +246,7 @@ Profile capture, encoding, transport, decoding and presentation separately. Redu
 
 ### One workspace across machines
 
-Grow the display canvas into a complete monitor workspace with dependable virtual-display lifecycle management. Expand Files into a transfer queue with folder support and better recovery. Explore opt-in encrypted clipboard sharing, easier pairing and a content-free diagnostic export that makes bugs reproducible without exposing what you type or copy.
+Grow the display canvas into a complete monitor workspace with dependable virtual-display lifecycle management. Expand Files into a transfer queue with folder support and better recovery. Validate opt-in encrypted clipboard sharing across desktops, improve pairing and a content-free diagnostic export that makes bugs reproducible without exposing what you type or copy.
 
 This is product direction, not a promise that these features already exist or a dated delivery schedule.
 

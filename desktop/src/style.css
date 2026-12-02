@@ -564,3 +564,16 @@ input[type="number"] {
 .feed-immersive.chrome-hidden {
   cursor: none;
 }
+
+.clipboard-settings > label {
+  margin: 14px 0;
+}
+.clipboard-settings .clipboard-file-option {
+  flex-direction: row;
+  align-items: center;
+  font-size: 13px;
+}
+.clipboard-settings input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}

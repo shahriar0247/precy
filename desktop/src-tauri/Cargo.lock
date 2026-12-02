@@ -4030,6 +4030,7 @@ dependencies = [
  "ashpd",
  "cc",
  "chacha20poly1305",
+ "clipboard-rs",
  "core-graphics 0.25.0",
  "directories",
  "eframe",
@@ -4053,6 +4054,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tray-icon",
+ "url",
  "windows 0.62.2",
 ]
 
@@ -4061,7 +4063,6 @@ name = "precy-desktop"
 version = "0.2.0"
 dependencies = [
  "cairo-rs",
- "clipboard-rs",
  "directories",
  "ksni",
  "precy",

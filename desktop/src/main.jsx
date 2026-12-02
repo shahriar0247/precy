@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import Dropdown from "./Dropdown";
+import ClipboardSettings from "./ClipboardSettings";
 import VideoPanel from "./VideoPanel";
 import "./style.css";
 
@@ -807,6 +808,7 @@ function App() {
         )}
         {state && page === "Settings" && (
           <>
+            <ClipboardSettings state={state} act={act} busy={busy} />
             <section className="card settings-row">
               <div>
                 <h2>Input permissions</h2>

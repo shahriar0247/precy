@@ -2,6 +2,7 @@
 mod capture;
 #[cfg(target_os = "windows")]
 mod capture_windows;
+mod clipboard;
 mod control;
 mod diagnostics;
 mod engine;
@@ -37,6 +38,7 @@ const ACCENT: Color32 = Color32::from_rgb(106, 222, 180);
 struct Config {
     port: u16,
     mouse_hz: u16,
+    clipboard: clipboard::Settings,
     key: String,
     machine_id: String,
     screens: Vec<Screen>,
@@ -50,6 +52,7 @@ impl Default for Config {
         Self {
             port: engine::PORT,
             mouse_hz: 1000,
+            clipboard: Default::default(),
             key: hex::encode(rand::random::<[u8; 32]>()),
             machine_id: hex::encode(rand::random::<[u8; 16]>()),
             screens: Vec::new(),
@@ -150,6 +153,9 @@ struct App {
     video: Option<video::Service>,
     virtual_display: virtual_display::Manager,
     remote_control: Option<remote_control::Controller>,
+    clipboard: Option<clipboard::Service>,
+    clipboard_error: Option<String>,
+    clipboard_reader: Option<clipboard::Reader>,
 }
 
 impl App {
@@ -203,11 +209,27 @@ impl App {
             video,
             virtual_display: virtual_display::Manager::new(),
             remote_control: None,
+            clipboard: None,
+            clipboard_error: None,
+            clipboard_reader: None,
         };
+        app.configure_clipboard();
         if autostart {
             app.start();
         }
         app
+    }
+    fn configure_clipboard(&mut self) {
+        self.clipboard = None;
+        self.clipboard_reader = None;
+        self.clipboard_error = None;
+        if self.config.clipboard.enabled {
+            match clipboard::Service::start(self.config.clipboard.clone(), self.config.key.clone())
+            {
+                Ok(service) => self.clipboard = Some(service),
+                Err(error) => self.clipboard_error = Some(error),
+            }
+        }
     }
     fn save(&mut self) {
         if let Err(error) = self.config.save() {
@@ -593,6 +615,8 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.worker = None;
+        self.clipboard = None;
+        self.clipboard_reader = None;
         self.files = None;
         self.video = None;
         self.remote_control = None;
@@ -741,6 +765,9 @@ impl App {
                 "video":self.video.as_ref().map(video::Service::status),
                 "virtual_display":self.virtual_display.status(),
                 "remote_control":self.remote_control.as_ref().map(remote_control::Controller::status),
+                "clipboard": self.config.clipboard,
+                "clipboard_status": self.clipboard.as_ref().map(|service| serde_json::to_value(&*service.status.lock().unwrap()).unwrap_or_default()),
+                "clipboard_error": self.clipboard_error,
                 "mouse_hz": self.config.mouse_hz,
                 "shortcuts": self.config.shortcuts,
                 "shortcut_rules":self.config.shortcut_rules,
@@ -769,6 +796,8 @@ impl App {
             }
             "quit" => {
                 self.worker = None;
+                self.clipboard = None;
+                self.clipboard_reader = None;
                 self.files = None;
                 self.video = None;
                 self.restart_after = None;
@@ -1018,6 +1047,53 @@ impl App {
                     Err(error) => json!({"error":error}),
                 }
             }
+            "clipboard_files" => {
+                let result = if let Some(service) = &self.clipboard {
+                    service.copied_files()
+                } else {
+                    if self.clipboard_reader.is_none() {
+                        match clipboard::Reader::new() {
+                            Ok(reader) => self.clipboard_reader = Some(reader),
+                            Err(error) => return json!({"error":error}),
+                        }
+                    }
+                    self.clipboard_reader.as_mut().unwrap().files()
+                };
+                if result.is_ok() {
+                    self.clipboard_reader = None;
+                }
+                match result {
+                    Ok(paths) => json!({"paths":paths}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            "clipboard_send" => {
+                match self
+                    .clipboard
+                    .as_ref()
+                    .ok_or("Enable clipboard sharing first".to_string())
+                    .and_then(|service| service.share_now())
+                {
+                    Ok(()) => json!({"queued":true}),
+                    Err(error) => json!({"error":error}),
+                }
+            }
+            "clipboard_settings" => {
+                let Ok(settings) = serde_json::from_value::<clipboard::Settings>(arguments) else {
+                    return json!({"error":"Invalid clipboard settings"});
+                };
+                if let Err(error) = settings.validate() {
+                    return json!({"error":error});
+                }
+                let mut changed = self.config.clone();
+                changed.clipboard = settings;
+                if let Err(error) = changed.save() {
+                    return json!({"error":error.to_string()});
+                }
+                self.config = changed;
+                self.configure_clipboard();
+                json!({"saved":true})
+            }
             "settings" => {
                 if self.worker.is_some() {
                     return json!({"error":"Stop the session before changing settings"});
@@ -1071,6 +1147,7 @@ impl App {
                 let key_changed = changed.key != self.config.key;
                 self.config = changed;
                 if key_changed {
+                    self.configure_clipboard();
                     self.remote_control = None;
                     self.video = None;
                     self.video = Some(video::Service::new(self.config.key.clone()));
@@ -1285,6 +1362,50 @@ impl App {
             }
         });
         ui.add_space(18.0);
+        ui.heading("Clipboard sharing");
+        let previous_clipboard = self.config.clipboard.clone();
+        ui.add_enabled_ui(!self.config.clipboard.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Other computer's IP address");
+                ui.text_edit_singleline(&mut self.config.clipboard.peer);
+            });
+            ui.checkbox(
+                &mut self.config.clipboard.files,
+                "Also share copied files (16 files, 1 GiB total)",
+            );
+        });
+        ui.checkbox(
+            &mut self.config.clipboard.enabled,
+            "Share clipboard with this trusted computer",
+        );
+        ui.label("Enable on both computers. Wayland requests desktop clipboard permission. Cut files are copied, never deleted.");
+        if self.config.clipboard != previous_clipboard {
+            if let Err(error) = self.config.clipboard.validate() {
+                self.config.clipboard = previous_clipboard.clone();
+                self.notice = error;
+            } else {
+                self.save();
+                if previous_clipboard.enabled != self.config.clipboard.enabled {
+                    self.configure_clipboard();
+                }
+            }
+        }
+        if let Some(error) = &self.clipboard_error {
+            ui.label(error);
+        }
+        if let Some(service) = &self.clipboard {
+            if ui.button("Share clipboard now").clicked() {
+                if let Err(error) = service.share_now() {
+                    self.notice = error;
+                }
+            }
+            let status = service.status.lock().unwrap();
+            ui.label(&status.state);
+            if let Some(error) = &status.error {
+                ui.label(error);
+            }
+        }
+        ui.add_space(18.0);
         ui.heading("Mouse transfer rate");
         let previous_hz = self.config.mouse_hz;
         ui.add_enabled_ui(editable, |ui| {
@@ -1487,6 +1608,8 @@ mod config_tests {
     fn mouse_rate_defaults_and_persists() {
         let mut config: super::Config = serde_json::from_str("{}").unwrap();
         assert_eq!(config.mouse_hz, 1000);
+        assert!(!config.clipboard.enabled);
+        assert!(!config.clipboard.files);
         config.mouse_hz = 500;
         let restored: super::Config =
             serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();

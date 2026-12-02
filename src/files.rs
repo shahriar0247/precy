@@ -127,7 +127,7 @@ pub(crate) fn configure(stream: &TcpStream) -> Result<()> {
         .map_err(|e| e.to_string())
 }
 
-fn incoming() -> Result<PathBuf> {
+pub(crate) fn incoming() -> Result<PathBuf> {
     let user = directories::UserDirs::new().ok_or("Cannot find Downloads folder")?;
     let folder = user.download_dir().unwrap_or(user.home_dir()).join("Precy");
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
@@ -175,7 +175,7 @@ pub fn open_received_folder() -> Result<()> {
     Ok(())
 }
 
-fn digest(file: &mut File, cancelled: impl Fn() -> bool) -> Result<String> {
+pub(crate) fn digest(file: &mut File, cancelled: impl Fn() -> bool) -> Result<String> {
     let mut hash = Sha256::new();
     let mut chunk = [0; 65536];
     loop {
@@ -443,7 +443,7 @@ fn receive(
     result
 }
 
-fn receive_payload(
+pub(crate) fn receive_payload(
     stream: &mut TcpStream,
     encryption: &XChaCha20Poly1305,
     stop: &AtomicBool,

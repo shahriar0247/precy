@@ -111,6 +111,7 @@ pub fn serve() -> io::Result<()> {
                                 "status","start","stop","set_role","permissions",
                                 "request_permissions","layout","set_layout","settings",
                                 "files","send_file","cancel_file","open_received_folder",
+                                "clipboard_settings","clipboard_files","clipboard_send",
                                 "video_share","video_stop_share","video_view","video_stop_view","video_record","video_stop_record",
                                 "virtual_display_create","virtual_display_remove",
                                 "viewer_control_start","viewer_control_stop",

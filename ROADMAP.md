@@ -42,7 +42,7 @@ The latest LAN motion results and their limits are [recorded here](VERIFICATION.
 - [ ] Finish virtual-display lifecycle and crash-cleanup coverage for Linux and Windows providers, plus selectable pixel-exact Mac modes.
 - [ ] Validate expanded monitor mapping and legacy focus-control IPC; keep the normal video feed view-only by default.
 - [ ] Grow Files into a queue with folders and richer recovery.
-- [ ] Explore opt-in encrypted clipboard sharing with explicit privacy controls.
+- [ ] Verify the new opt-in encrypted text/file clipboard sharing on physical Linux/macOS/Windows peers, including permission revocation and reconnects.
 - [ ] Add a content-free diagnostic export and clearer actionable connection health.
 
 Pick a concrete workflow and help verify it. [Contributing](CONTRIBUTING.md) explains how to propose, build, test, and report a change.

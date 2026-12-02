@@ -180,17 +180,11 @@ async fn pick_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 async fn pasted_files() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        use clipboard_rs::{Clipboard, ClipboardContext};
-        let context=ClipboardContext::new().map_err(|_|"Clipboard access is unavailable on this desktop. Use Choose file or drag and drop.".to_string())?;
-        let files=context.get_files().map_err(|_|"No copied files are available. Copy a file in your file manager, or use Choose file.".to_string())?;
-        if files.len()>16{return Err("Paste up to 16 files at a time".into())}
-        files.into_iter().map(|file| {
-            if file.starts_with("file:") {
-                tauri::Url::parse(&file).ok().and_then(|url|url.to_file_path().ok()).map(|path|path.to_string_lossy().into_owned()).ok_or("Clipboard contains an invalid file URL".into())
-            } else if std::path::Path::new(&file).is_absolute(){Ok(file)}
-            else {Err("Clipboard contains a non-local file reference".into())}
-        }).collect()
-    }).await.map_err(|error|error.to_string())?
+        let reply = control_sync("clipboard_files".into(), json!({}))?;
+        serde_json::from_value(reply["paths"].clone())
+            .map_err(|_| "Invalid copied file response".to_string())
+    }).await.map_err(|error| error.to_string())?
+
 }
 
 #[tauri::command]
