@@ -36,6 +36,7 @@ const ACCENT: Color32 = Color32::from_rgb(106, 222, 180);
 #[serde(default)]
 struct Config {
     port: u16,
+    mouse_hz: u16,
     key: String,
     machine_id: String,
     screens: Vec<Screen>,
@@ -48,6 +49,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             port: engine::PORT,
+            mouse_hz: 1000,
             key: hex::encode(rand::random::<[u8; 32]>()),
             machine_id: hex::encode(rand::random::<[u8; 16]>()),
             screens: Vec::new(),
@@ -261,7 +263,7 @@ impl App {
                         (screen, address)
                     })
                     .collect();
-                Some(engine::host(screens, key, self.size))
+                Some(engine::host(screens, key, self.size, self.config.mouse_hz))
             }
         };
     }
@@ -739,6 +741,7 @@ impl App {
                 "video":self.video.as_ref().map(video::Service::status),
                 "virtual_display":self.virtual_display.status(),
                 "remote_control":self.remote_control.as_ref().map(remote_control::Controller::status),
+                "mouse_hz": self.config.mouse_hz,
                 "shortcuts": self.config.shortcuts,
                 "shortcut_rules":self.config.shortcut_rules,
                 "file_service_error":self.files_error,
@@ -1020,6 +1023,13 @@ impl App {
                     return json!({"error":"Stop the session before changing settings"});
                 }
                 let mut changed = self.config.clone();
+                if let Some(hz) = arguments.get("mouse_hz") {
+                    let Some(hz) = hz.as_u64().filter(|hz| [125, 250, 500, 1000].contains(hz))
+                    else {
+                        return json!({"error":"Mouse transfer rate must be 125, 250, 500 or 1000 Hz"});
+                    };
+                    changed.mouse_hz = hz as u16;
+                }
                 if let Some(profile) = arguments.get("shortcuts") {
                     let Ok(profile) = serde_json::from_value(profile.clone()) else {
                         return json!({"error":"Invalid shortcut profile"});
@@ -1274,6 +1284,22 @@ impl App {
                 self.save();
             }
         });
+        ui.add_space(18.0);
+        ui.heading("Mouse transfer rate");
+        let previous_hz = self.config.mouse_hz;
+        ui.add_enabled_ui(editable, |ui| {
+            egui::ComboBox::from_label("Native edge sharing")
+                .selected_text(format!("{} Hz", self.config.mouse_hz))
+                .show_ui(ui, |ui| {
+                    for hz in [125, 250, 500, 1000] {
+                        ui.selectable_value(&mut self.config.mouse_hz, hz, format!("{hz} Hz"));
+                    }
+                });
+        });
+        ui.label("Stop the session to change the rate. Actual delivery depends on input capture and system scheduling.");
+        if self.config.mouse_hz != previous_hz {
+            self.save();
+        }
         if self.role == Role::Client {
             ui.add_space(18.0);
             ui.heading("Incoming input");
@@ -1457,6 +1483,16 @@ pub fn cli_main() {
 
 #[cfg(test)]
 mod config_tests {
+    #[test]
+    fn mouse_rate_defaults_and_persists() {
+        let mut config: super::Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.mouse_hz, 1000);
+        config.mouse_hz = 500;
+        let restored: super::Config =
+            serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(restored.mouse_hz, 500);
+    }
+
     #[test]
     fn settings_round_trip_preserves_extensions() {
         let mut config: super::Config = serde_json::from_value(serde_json::json!({

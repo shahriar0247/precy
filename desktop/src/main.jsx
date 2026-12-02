@@ -858,6 +858,24 @@ function App() {
             </section>
             <section className="card settings-row">
               <div>
+                <h2>Mouse transfer rate</h2>
+                <p>Native edge sharing. Stop the session to change the rate.
+                  Actual delivery depends on input capture and system scheduling.</p>
+              </div>
+              <Dropdown
+                disabled={busy || running}
+                aria-label="Mouse transfer rate"
+                value={String(state.mouse_hz ?? 1000)}
+                onChange={(e) => act("settings", { mouse_hz: Number(e.target.value) })}
+              >
+                <option value="125">125 Hz</option>
+                <option value="250">250 Hz</option>
+                <option value="500">500 Hz</option>
+                <option value="1000">1,000 Hz</option>
+              </Dropdown>
+            </section>
+            <section className="card settings-row">
+              <div>
                 <h2>Incoming shortcuts</h2>
                 <p>
                   Stop the session to change the receiving keyboard profile.

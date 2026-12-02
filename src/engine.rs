@@ -599,7 +599,12 @@ fn capture(status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) -> thread::JoinHan
     })
 }
 
-pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32)) -> Worker {
+pub fn host(
+    screens: Vec<(Screen, Vec<String>)>,
+    secret: String,
+    size: (u32, u32),
+    mouse_hz: u16,
+) -> Worker {
     let layout = Arc::new(Mutex::new(None::<Vec<Screen>>));
     let updates = layout.clone();
     let connections = Arc::new(Mutex::new(Vec::new()));
@@ -687,6 +692,8 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
         #[cfg(not(target_os = "linux"))]
         let capture_thread = capture(status.clone(), stop.clone());
         let mut tick = Instant::now();
+        let transfer_interval = Duration::from_secs_f64(1.0 / mouse_hz.clamp(125, 1000) as f64);
+        let mut last_transfer = Instant::now() - transfer_interval;
         let mut ticks: u64 = 0;
         let mut reported = None;
         while !stop.load(Ordering::Relaxed) {
@@ -766,17 +773,26 @@ pub fn host(screens: Vec<(Screen, Vec<String>)>, secret: String, size: (u32, u32
                         eprintln!("Precy: control returned after losing the client connection");
                     }
                 }
+                if last_transfer.elapsed() >= transfer_interval {
+                    last_transfer += transfer_interval;
+                    if last_transfer.elapsed() >= transfer_interval {
+                        last_transfer = Instant::now();
+                    }
+                    for peer in &h.peers {
+                        if let Some(challenge) = peer.challenge.filter(|_| peer.online()) {
+                            wire.send(
+                                peer.addr,
+                                &Packet::Input {
+                                    challenge,
+                                    position: peer.position,
+                                    events: peer.events.iter().take(32).copied().collect(),
+                                },
+                            );
+                        }
+                    }
+                }
                 for peer in &h.peers {
-                    if let Some(challenge) = peer.challenge.filter(|_| peer.online()) {
-                        wire.send(
-                            peer.addr,
-                            &Packet::Input {
-                                challenge,
-                                position: peer.position,
-                                events: peer.events.iter().take(32).copied().collect(),
-                            },
-                        );
-                    } else if ticks.is_multiple_of(100) {
+                    if !peer.online() && ticks.is_multiple_of(100) {
                         let attempt = (ticks / 100) as usize % peer.candidates.len();
                         wire.send(peer.candidates[attempt], &Packet::Hello);
                     }
