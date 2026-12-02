@@ -435,8 +435,8 @@ Verification in this workspace:
 Still unverified: physical text and file-manager paste in both directions,
 Finder/Explorer interoperability, actual GNOME selection reads/writes,
 permission revocation during transfer, and sustained native clipboard activity.
-The permission test is not evidence that remote paste works. The new source
-changes are not installed on either machine by this work.
+The permission test is not evidence that remote paste works. Installation and
+launch verification are recorded below.
 
 Reproduce the synthetic checks with `cargo test --locked --lib`. Run the ignored
 permission test only in an interactive Wayland desktop and approve its dialog.
@@ -444,3 +444,26 @@ For the UI fixture, start the Vite dev server, open it in an isolated Firefox
 `playwright-cli` session, and run
 `playwright-cli -s=<session> run-code --filename=scripts/check-clipboard-ui.js`.
 Keep real clipboard contents out of bug reports and test logs.
+
+
+### Installation follow-up, 2026-12-02
+
+- Pushed feature commit `2645902` to `origin/current`.
+- Built and installed Linux release engine and React desktop with
+  `scripts/install-desktop.sh`. Installed binary SHA-256 values match the release
+  build outputs.
+- Built the same committed source natively on the Mac and reinstalled
+  `~/Applications/Precy.app`. Reused the existing local signing identity through
+  the Mac's local Terminal; `codesign --verify --deep --strict` passed. The Mac
+  and Linux release frontend JavaScript/CSS hashes match.
+- Both installed apps passed their real `--ui-check`: engine connection,
+  navigation, dropdown contrast/selection, settings/layout save and restore, and
+  client Start/Stop. These checks exited successfully before normal relaunch.
+- Reopened both updated apps. Linux reports host running, `1/1 clients online`,
+  Mac endpoint `192.168.50.2:42427`, and `can_inject=true`. Mac reports client
+  running, connected to the Linux host, with Accessibility and Input Monitoring
+  granted. Both expose the new clipboard configuration and a 1,000 Hz mouse
+  setting through the installed engine's status command.
+- Clipboard sharing remains disabled by default on both machines. No personal
+  clipboard was replaced or sent during installation. Physical text/file paste
+  acceptance remains separate from installed-app and connection verification.
