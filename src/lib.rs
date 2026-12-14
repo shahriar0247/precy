@@ -24,6 +24,8 @@ mod wayland_inject;
 mod wire;
 #[cfg(target_os = "linux")]
 mod x11_pointer;
+#[cfg(target_os = "linux")]
+mod x11_props;
 
 use eframe::egui::{self, Color32, Frame, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use layout::Screen;
@@ -917,12 +919,17 @@ impl App {
                     return json!({"error":error.to_string()});
                 }
                 self.config = changed;
-                let restart = self.worker.is_some() && self.role == Role::Host;
+                let live = self.role == Role::Host
+                    && self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.update_switching(&self.config.switching));
+                let restart = !live && self.worker.is_some() && self.role == Role::Host;
                 if restart {
                     self.worker = None;
                     self.start();
                 }
-                diagnostics::event("switching.updated", json!({"restarted": restart}));
+                diagnostics::event("switching.updated", json!({"restarted": restart, "live": live}));
                 json!({"saved":true,"restarted":restart})
             }
             "pairing_key" => json!({"key":self.config.key}),
@@ -1263,9 +1270,25 @@ impl App {
                     return json!({"error":"Invalid screen dimensions, address or port"});
                 }
                 let mut changed = Config::read().unwrap_or_else(|_| self.config.clone());
+                let same_peers = {
+                    let key = |list: &[Screen]| {
+                        let mut keys: Vec<_> = list.iter().map(|s| (s.name.to_lowercase(), s.port)).collect();
+                        keys.sort();
+                        keys
+                    };
+                    key(&changed.screens) == key(&screens)
+                };
                 changed.screens = screens;
                 if let Err(error) = changed.save() {
                     return json!({"error":error.to_string()});
+                }
+                // Same computers: apply instantly to the running host.
+                if same_peers && self.role == Role::Host {
+                    if let Some(worker) = self.worker.as_ref().filter(|worker| worker.update_layout(&changed.screens)) {
+                        let _ = worker;
+                        self.config = changed;
+                        return json!({"screens":self.config.screens,"restarted":false,"live":true});
+                    }
                 }
                 let restart = self.worker.is_some() && self.role == Role::Host;
                 if restart {

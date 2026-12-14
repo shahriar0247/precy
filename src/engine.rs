@@ -53,6 +53,7 @@ pub struct Worker {
     pub status: Arc<Mutex<String>>,
     pub stop: Arc<AtomicBool>,
     layout: Option<Arc<Mutex<Option<Vec<Screen>>>>>,
+    switching: Option<Arc<Mutex<Option<Switching>>>>,
     thread: Option<thread::JoinHandle<()>>,
     pub connections: Arc<Mutex<Vec<Connection>>>,
     /// Name of the computer that currently has the pointer (host only).
@@ -82,6 +83,7 @@ impl Worker {
             status: Arc::new(Mutex::new("Starting…".into())),
             stop: Arc::new(AtomicBool::new(false)),
             layout: None,
+            switching: None,
             thread: None,
             connections: Arc::default(),
             focus: Arc::default(),
@@ -96,9 +98,25 @@ impl Worker {
             .is_none_or(thread::JoinHandle::is_finished)
     }
 
-    pub fn update_layout(&self, screens: &[Screen]) {
-        if let Some(layout) = &self.layout {
-            *layout.lock().unwrap() = Some(screens.to_vec());
+    /// Apply a new layout to a running host without reconnecting. Returns
+    /// false when this worker cannot take it live.
+    pub fn update_layout(&self, screens: &[Screen]) -> bool {
+        match &self.layout {
+            Some(layout) if !self.is_finished() => {
+                *layout.lock().unwrap() = Some(screens.to_vec());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn update_switching(&self, switching: &Switching) -> bool {
+        match &self.switching {
+            Some(slot) if !self.is_finished() => {
+                *slot.lock().unwrap() = Some(switching.clone());
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -177,9 +195,22 @@ pub fn client(
             serde_json::json!({"port": port, "permissions": permission}),
         );
         *status.lock().unwrap() = waiting.clone();
+        // Display geometry queries can take milliseconds (WindowServer, X
+        // round trips). Poll them off the input path.
+        let bounds = Arc::new(Mutex::new(platform::input_bounds()));
+        let watcher = {
+            let (bounds, stop) = (bounds.clone(), stop.clone());
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(500));
+                    let current = platform::input_bounds();
+                    *bounds.lock().unwrap() = current;
+                }
+            })
+        };
         run_client_link(
             wire,
-            platform::input_bounds,
+            move || *bounds.lock().unwrap(),
             stop,
             status,
             waiting,
@@ -207,6 +238,7 @@ pub fn client(
             },
         );
         let _ = mdns.shutdown();
+        let _ = watcher.join();
         Ok(())
     })
 }
@@ -222,14 +254,18 @@ fn run_client_link(
 ) {
     let mut bounds = geometry();
     let mut geometry_check = Instant::now();
+    // Block on the socket (with a short timeout) instead of sleep-polling,
+    // so each packet is handled the moment it arrives.
+    let _ = wire.socket.set_nonblocking(false);
+    let _ = wire.socket.set_read_timeout(Some(Duration::from_millis(2)));
     let mut challenge: Session = rand::random();
-    let mut peer = None;
+    let mut peer: Option<(SocketAddr, Session)> = None;
     let mut last_packet = Instant::now();
     let mut last_seq = 0;
     let mut ack = 0;
     let mut previous_position = None;
     while !stop.load(Ordering::Relaxed) {
-        if geometry_check.elapsed() >= Duration::from_millis(250) {
+        if geometry_check.elapsed() >= Duration::from_millis(100) {
             geometry_check = Instant::now();
             let current = geometry();
             if current != bounds {
@@ -261,6 +297,33 @@ fn run_client_link(
         }
         if let Ok(Some((addr, session, seq, packet))) = wire.receive() {
             match packet {
+                Packet::Hello
+                    if peer.is_some_and(|(current, old)| {
+                        current.ip() == addr.ip() && old != session
+                    }) =>
+                {
+                    // The same host restarted its session: release anything
+                    // held for the old one and answer the new one now
+                    // instead of waiting for the old session to time out.
+                    input(None);
+                    peer = None;
+                    challenge = rand::random();
+                    last_seq = 0;
+                    ack = 0;
+                    previous_position = None;
+                    crate::diagnostics::event("client.host_restarted", serde_json::json!({}));
+                    wire.send(
+                        addr,
+                        &Packet::Ready {
+                            host: session,
+                            challenge,
+                            width,
+                            height,
+                            ack,
+                            can_inject: platform::injection_available(),
+                        },
+                    );
+                }
                 Packet::Hello if peer.is_none() || peer == Some((addr, session)) => {
                     wire.send(
                         addr,
@@ -330,8 +393,6 @@ fn run_client_link(
                 }
                 _ => {}
             }
-        } else {
-            thread::sleep(Duration::from_micros(150));
         }
     }
     input(None);
@@ -448,6 +509,7 @@ struct Host {
     last_tap: Option<(Edge, Instant)>,
     portal: bool,
     switches: u64,
+    waker: Option<thread::Thread>,
 }
 
 fn accelerate(delta: (f64, f64), elapsed: Duration, options: &crate::layout::ScreenOptions, raw: bool) -> (f64, f64) {
@@ -477,6 +539,13 @@ impl Host {
             last_tap: None,
             portal,
             switches: 0,
+            waker: None,
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker.unpark();
         }
     }
 
@@ -507,6 +576,7 @@ impl Host {
                 }
             }
             peer.position = None;
+            self.wake();
         }
     }
 
@@ -536,6 +606,7 @@ impl Host {
                 ((active.y - rect.y) / rect.h * peer.size.1 as f64).clamp(0.0, peer.size.1.saturating_sub(1) as f64) as u32,
             ));
         }
+        self.wake();
     }
 
     /// Give `index` the pointer at layout position `point`.
@@ -949,6 +1020,7 @@ impl Host {
             _ => {}
         }
         self.peers[active.peer].push(event);
+        self.wake();
         false
     }
 }
@@ -988,22 +1060,38 @@ pub(crate) fn remote_pointer(event: platform::RemotePointer) {
 
 fn capture(status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let result = platform::grab(
-            |event| {
-                let slot = capture_slot().lock().unwrap().clone();
-                if let Some(host) = slot {
-                    if !host.lock().unwrap().input(&event) {
-                        return None;
+        // Recover from transient failures (devices vanishing, interrupted
+        // waits) instead of leaving the host without input capture.
+        let mut failures = 0u32;
+        while !stop.load(Ordering::Relaxed) {
+            let started = Instant::now();
+            let result = platform::grab(
+                |event| {
+                    let slot = capture_slot().lock().unwrap().clone();
+                    if let Some(host) = slot {
+                        if !host.lock().unwrap().input(&event) {
+                            return None;
+                        }
                     }
-                }
-                Some(event)
-            },
-            stop,
-        );
-        if let Err(error) = result {
-            crate::diagnostics::event("capture.failed", serde_json::json!({"backend": "native"}));
+                    Some(event)
+                },
+                stop.clone(),
+            );
+            let Err(error) = result else { break };
+            if started.elapsed() > Duration::from_secs(5) {
+                failures = 0;
+            }
+            failures += 1;
+            crate::diagnostics::event(
+                "capture.failed",
+                serde_json::json!({"backend": "native", "attempt": failures}),
+            );
             eprintln!("Precy: Input capture failed: {error}");
-            *status.lock().unwrap() = format!("Input capture failed: {error}");
+            if failures >= 20 {
+                *status.lock().unwrap() = format!("Input capture failed: {error}");
+                break;
+            }
+            thread::sleep(Duration::from_millis(100 * failures.min(10) as u64));
         }
     })
 }
@@ -1017,6 +1105,8 @@ pub fn host(
 ) -> Worker {
     let layout = Arc::new(Mutex::new(None::<Vec<Screen>>));
     let updates = layout.clone();
+    let switching_slot = Arc::new(Mutex::new(None::<Switching>));
+    let switching_updates = switching_slot.clone();
     let connections = Arc::new(Mutex::new(Vec::new()));
     let reports = connections.clone();
     let focus = Arc::new(Mutex::new(Focus::default()));
@@ -1104,7 +1194,9 @@ pub fn host(
                 }
             })
         } else {
-            capture(status.clone(), stop.clone())
+            let thread = capture(status.clone(), stop.clone());
+            crate::x11_props::mirror_clone_settings();
+            thread
         };
         #[cfg(not(target_os = "linux"))]
         let capture_thread = capture(status.clone(), stop.clone());
@@ -1113,25 +1205,51 @@ pub fn host(
         let mut last_transfer = Instant::now() - transfer_interval;
         let mut ticks: u64 = 0;
         let mut reported = None;
+        host.lock().unwrap().waker = Some(thread::current());
+        let mut outgoing: Vec<(SocketAddr, Packet)> = Vec::new();
+        let mut incoming = Vec::new();
+        let mut last_sent_position: Vec<Option<Position>> = Vec::new();
+        let mut last_keepalive = Instant::now();
         while !stop.load(Ordering::Relaxed) {
+            // Network I/O and encryption happen outside the host lock so the
+            // input path (which takes the same lock per event) never waits.
+            incoming.clear();
+            for _ in 0..128 {
+                match wire.receive() {
+                    Ok(Some(packet)) => incoming.push(packet),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
             {
                 let mut h = host.lock().unwrap();
                 if let Some(screens) = updates.lock().unwrap().take() {
-                    let center = (h.size.0 / 2.0, h.size.1 / 2.0);
-                    h.go_home(center);
-                    for peer in &mut h.peers {
+                    // Live update: keep connections and the pointer where it
+                    // is unless the screen it is on moved or was resized.
+                    let active = h.active.as_ref().map(|active| active.peer);
+                    let mut moved = false;
+                    for (index, peer) in h.peers.iter_mut().enumerate() {
                         if let Some(screen) = screens.iter().find(|screen| {
                             screen.name == peer.screen.name && screen.port == peer.screen.port
                         }) {
+                            if Some(index) == active && screen.rect() != peer.screen.rect() {
+                                moved = true;
+                            }
                             peer.screen = screen.clone();
                         }
                     }
+                    if moved || active.is_some_and(|index| !h.peers[index].screen.options.enabled) {
+                        let center = (h.size.0 / 2.0, h.size.1 / 2.0);
+                        h.go_home(center);
+                    }
+                    crate::diagnostics::event("layout.applied_live", serde_json::json!({"screens": screens.len()}));
                 }
-                for _ in 0..128 {
-                    let Ok(received) = wire.receive() else {
-                        break;
-                    };
-                    let Some((
+                if let Some(switching) = switching_updates.lock().unwrap().take() {
+                    h.switching = switching;
+                    crate::diagnostics::event("switching.applied_live", serde_json::json!({}));
+                }
+                for received in incoming.drain(..) {
+                    let (
                         addr,
                         _,
                         seq,
@@ -1143,7 +1261,7 @@ pub fn host(
                             ack,
                             can_inject,
                         },
-                    )) = received
+                    ) = received
                     else {
                         continue;
                     };
@@ -1199,30 +1317,45 @@ pub fn host(
                     }
                 }
                 if last_transfer.elapsed() >= transfer_interval {
-                    last_transfer += transfer_interval;
-                    if last_transfer.elapsed() >= transfer_interval {
+                    let keepalive = last_keepalive.elapsed() >= Duration::from_millis(40);
+                    last_sent_position.resize(h.peers.len(), None);
+                    let mut sent_any = false;
+                    for (index, peer) in h.peers.iter_mut().enumerate() {
+                        let Some(challenge) = peer.challenge.filter(|_| peer.online()) else {
+                            continue;
+                        };
+                        // Send on change, while events await acknowledgement,
+                        // and as a keepalive; stay quiet otherwise.
+                        let changed = peer.position.is_some() && peer.position != last_sent_position[index];
+                        if !(changed || !peer.events.is_empty() || keepalive) {
+                            continue;
+                        }
+                        last_sent_position[index] = peer.position;
+                        if peer.sent.is_none() {
+                            peer.sent = Some(Instant::now());
+                        }
+                        outgoing.push((
+                            peer.addr,
+                            Packet::Input {
+                                challenge,
+                                position: peer.position,
+                                events: peer.events.iter().take(32).copied().collect(),
+                            },
+                        ));
+                        sent_any = true;
+                    }
+                    if sent_any {
                         last_transfer = Instant::now();
                     }
-                    for peer in &mut h.peers {
-                        if let Some(challenge) = peer.challenge.filter(|_| peer.online()) {
-                            if peer.sent.is_none() {
-                                peer.sent = Some(Instant::now());
-                            }
-                            wire.send(
-                                peer.addr,
-                                &Packet::Input {
-                                    challenge,
-                                    position: peer.position,
-                                    events: peer.events.iter().take(32).copied().collect(),
-                                },
-                            );
-                        }
+                    if keepalive {
+                        last_keepalive = Instant::now();
                     }
                 }
                 for peer in &h.peers {
-                    if !peer.online() && ticks.is_multiple_of(100) {
-                        let attempt = (ticks / 100) as usize % peer.candidates.len();
-                        wire.send(peer.candidates[attempt], &Packet::Hello);
+                    if !peer.online() && ticks.is_multiple_of(50) {
+                        for &candidate in &peer.candidates {
+                            outgoing.push((candidate, Packet::Hello));
+                        }
                     }
                 }
                 for action in std::mem::take(&mut *requested.lock().unwrap()) {
@@ -1287,11 +1420,16 @@ pub fn host(
                     }
                 }
             }
+            for (addr, packet) in outgoing.drain(..) {
+                wire.send(addr, &packet);
+            }
             ticks += 1;
             tick += TICK;
             let now = Instant::now();
             if tick > now {
-                thread::sleep(tick - now);
+                // Input wakes this thread immediately (see Host::wake), so a
+                // pointer move is sent within microseconds, not on the next tick.
+                thread::park_timeout(tick - now);
             } else {
                 tick = now;
             }
@@ -1318,6 +1456,7 @@ pub fn host(
         Ok(())
     });
     worker.layout = Some(layout);
+    worker.switching = Some(switching_slot);
     worker.connections = connections;
     worker.focus = focus;
     worker.actions = actions;

@@ -320,6 +320,68 @@ where
 /// 0 left, 1 right, 2 up, 3 down. A press is immediately followed by a release.
 pub const GESTURE_BASE: u32 = 0x20000;
 
+/// (original device node, uinput clone node) for every grabbed device.
+static CLONES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn grab_clones() -> Vec<(String, String)> {
+    CLONES.lock().unwrap().clone()
+}
+
+fn register_clone(original: &Path, clone: &UInputDevice) {
+    if let Some(node) = clone.devnode() {
+        CLONES
+            .lock()
+            .unwrap()
+            .push((original.to_string_lossy().into_owned(), node.to_owned()));
+    }
+}
+
+/// Last known cursor position, refreshed off the input path so forwarding
+/// a mouse frame never waits for an X server round trip.
+struct PointerTracker {
+    position: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PointerTracker {
+    fn start() -> Self {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let position = std::sync::Arc::new(AtomicU64::new(u64::MAX));
+        let alive = std::sync::Arc::new(AtomicBool::new(true));
+        let (p, a) = (position.clone(), alive.clone());
+        let _ = std::thread::Builder::new()
+            .name("rdev-pointer".into())
+            .spawn(move || {
+                let Some(display) = Display::new() else { return };
+                let (w, h) = display.get_size().unwrap_or((1920, 1080));
+                while a.load(Ordering::Relaxed) {
+                    // Poll rapidly only near a screen edge, where crossing
+                    // decisions happen; elsewhere stay light so the X server
+                    // is never busy answering us instead of moving the cursor.
+                    let mut near = true;
+                    if let Some((x, y)) = display.get_mouse_pos() {
+                        p.store((x << 32) | (y & 0xffff_ffff), Ordering::Relaxed);
+                        let margin = 160;
+                        near = x < margin || y < margin || x + margin >= w || y + margin >= h;
+                    }
+                    std::thread::sleep(std::time::Duration::from_micros(if near { 700 } else { 2500 }));
+                }
+            });
+        Self { position, alive }
+    }
+
+    fn get(&self) -> Option<(f64, f64)> {
+        let value = self.position.load(std::sync::atomic::Ordering::Relaxed);
+        (value != u64::MAX).then(|| ((value >> 32) as f64, (value & 0xffff_ffff) as f64))
+    }
+}
+
+impl Drop for PointerTracker {
+    fn drop(&mut self) {
+        self.alive.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct Frame {
     events: Vec<InputEvent>,
@@ -350,6 +412,7 @@ where
     let mut kb = Keyboard::new().ok_or(GrabError::KeyboardError)?;
     let display = Display::new().ok_or(GrabError::MissingDisplayError)?;
     display.get_size().ok_or(GrabError::MissingDisplayError)?;
+    let tracker = PointerTracker::start();
     let mut frames: std::collections::HashMap<usize, Frame> = Default::default();
     let emit = |event_type: EventType, kb: &mut Keyboard| -> bool {
         let name = kb.add(&event_type);
@@ -469,9 +532,11 @@ where
                         // Report the compositor's real (accelerated) cursor
                         // position. Edge detection must agree with what the
                         // user sees, not with a raw-count estimate.
-                        let (x, y) = display
-                            .get_mouse_pos()
-                            .map(|(x, y)| (x as f64, y as f64))
+                        let (x, y) = tracker
+                            .get()
+                            .or_else(|| {
+                                display.get_mouse_pos().map(|(x, y)| (x as f64, y as f64))
+                            })
                             .unwrap_or((0.0, 0.0));
                         crate::GRAB_DELTA.with(|value| {
                             value.set((frame.dx as f64, frame.dy as f64))
@@ -539,14 +604,24 @@ where
     let (epoll_fd, mut devices, mut output_devices) = setup_devices()?;
     let mut inotify = setup_inotify(epoll_fd, &devices)?;
 
-    devices
-        .iter_mut()
-        .try_for_each(|device| device.grab(evdev_rs::GrabMode::Grab))?;
+    let mut grabbed = 0;
+    for device in devices.iter_mut() {
+        if device.grab(evdev_rs::GrabMode::Grab).is_ok() {
+            grabbed += 1;
+        }
+    }
+    if grabbed == 0 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no input devices could be grabbed"));
+    }
 
     let mut epoll_buffer = [epoll::Event::new(epoll::Events::empty(), 0); 8];
     let mut inotify_buffer = vec![0_u8; 4096];
     while running() {
-        let num_events = epoll::wait(epoll_fd, 100, &mut epoll_buffer)?;
+        let num_events = match epoll::wait(epoll_fd, 100, &mut epoll_buffer) {
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
         'events: for event in &epoll_buffer[0..num_events] {
             if event.data == INOTIFY_DATA {
                 for event in inotify.read_events(&mut inotify_buffer)? {
@@ -587,13 +662,13 @@ where
                         // The kernel dropped events. Pass the resync through
                         // untouched so the compositor recovers its state.
                         if let Some(out_device) = output_devices.get(device_idx) {
-                            out_device.write_event(&event)?;
+                            let _ = out_device.write_event(&event);
                         }
                         continue;
                     }
                     for event in func(device, device_idx, event) {
                         if let Some(out_device) = output_devices.get(device_idx) {
-                            out_device.write_event(&event)?;
+                            let _ = out_device.write_event(&event);
                         }
                     }
                 }
@@ -604,12 +679,41 @@ where
     for device in devices.iter_mut() {
         device.grab(evdev_rs::GrabMode::Ungrab).ok();
     }
+    CLONES.lock().unwrap().clear();
 
     epoll::close(epoll_fd)?;
     Ok(())
 }
 
 static DEV_PATH: &str = "/dev/input";
+
+fn sys_name(node: &Path) -> Option<(bool, String)> {
+    let event = node.file_name()?.to_str()?;
+    let sys = Path::new("/sys/class/input").join(event).join("device");
+    let real = std::fs::canonicalize(&sys).ok()?;
+    let name = std::fs::read_to_string(sys.join("name")).ok()?;
+    Some((
+        real.starts_with("/sys/devices/virtual"),
+        name.trim().to_owned(),
+    ))
+}
+
+/// uinput copies made by an rdev grab (this process or an earlier session)
+/// carry the same name as a physical device. Grabbing them would duplicate
+/// or loop input.
+fn is_virtual_clone(node: &Path) -> bool {
+    let Some((true, name)) = sys_name(node) else {
+        return false;
+    };
+    let Ok(entries) = read_dir(DEV_PATH) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path != node
+            && matches!(sys_name(&path), Some((false, other)) if other == name)
+    })
+}
 const INOTIFY_DATA: u64 = u64::max_value();
 const EPOLLIN: epoll::Events = epoll::Events::EPOLLIN;
 
@@ -624,7 +728,7 @@ pub enum GrabStatus {
     Stop,
 }
 
-fn get_device_files<T>(path: T) -> io::Result<Vec<File>>
+fn get_device_files<T>(path: T) -> io::Result<Vec<(std::path::PathBuf, File)>>
 where
     T: AsRef<Path>,
 {
@@ -656,23 +760,15 @@ where
         {
             continue;
         }
-        res.push(File::open(path)?);
+        if is_virtual_clone(&path) {
+            continue;
+        }
+        let Ok(file) = File::open(&path) else { continue };
+        res.push((path, file));
     }
     Ok(res)
 }
 
-fn epoll_watch_all<'a, T>(device_files: T) -> io::Result<RawFd>
-where
-    T: Iterator<Item = &'a File>,
-{
-    let epoll_fd = epoll::create(true)?;
-    // add file descriptors to epoll
-    for (file_idx, file) in device_files.enumerate() {
-        let epoll_event = epoll::Event::new(EPOLLIN, file_idx as u64);
-        epoll::ctl(epoll_fd, EPOLL_CTL_ADD, file.as_raw_fd(), epoll_event)?;
-    }
-    Ok(epoll_fd)
-}
 
 fn inotify_devices() -> io::Result<Inotify> {
     let mut inotify = Inotify::init()?;
@@ -702,6 +798,9 @@ fn add_device_to_epoll_from_inotify_event(
     {
         return Ok(());
     }
+    if is_virtual_clone(Path::new(&device_path)) {
+        return Ok(());
+    }
     // udev applies permissions shortly after the node appears.
     let mut file = None;
     for _ in 0..20 {
@@ -717,6 +816,7 @@ fn add_device_to_epoll_from_inotify_event(
     let fd = file.as_raw_fd();
     let mut device = Device::new_from_fd(file)?;
     let output = UInputDevice::create_from_device(&device)?;
+    register_clone(Path::new(&device_path), &output);
     device.grab(evdev_rs::GrabMode::Grab)?;
     let event = epoll::Event::new(EPOLLIN, devices.len() as u64);
     devices.push(device);
@@ -731,15 +831,26 @@ fn add_device_to_epoll_from_inotify_event(
 /// on any available data in the original devices.
 fn setup_devices() -> io::Result<(RawFd, Vec<Device>, Vec<UInputDevice>)> {
     let device_files = get_device_files(DEV_PATH)?;
-    let epoll_fd = epoll_watch_all(device_files.iter())?;
-    let devices = device_files
-        .into_iter()
-        .map(Device::new_from_fd)
-        .collect::<io::Result<Vec<Device>>>()?;
-    let output_devices = devices
-        .iter()
-        .map(UInputDevice::create_from_device)
-        .collect::<io::Result<Vec<UInputDevice>>>()?;
+    let epoll_fd = epoll::create(true)?;
+    CLONES.lock().unwrap().clear();
+    let mut devices = Vec::new();
+    let mut output_devices = Vec::new();
+    for (path, file) in device_files {
+        // A device can vanish between listing and opening (for example the
+        // virtual clones of a session that is shutting down). Skip it rather
+        // than failing the whole grab.
+        let Ok(device) = Device::new_from_fd(file) else { continue };
+        let Ok(output) = UInputDevice::create_from_device(&device) else { continue };
+        register_clone(&path, &output);
+        let fd = device.fd().map(|file| file.as_raw_fd());
+        let Some(fd) = fd else { continue };
+        let event = epoll::Event::new(EPOLLIN, devices.len() as u64);
+        if epoll::ctl(epoll_fd, EPOLL_CTL_ADD, fd, event).is_err() {
+            continue;
+        }
+        devices.push(device);
+        output_devices.push(output);
+    }
     Ok((epoll_fd, devices, output_devices))
 }
 

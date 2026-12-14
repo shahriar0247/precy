@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/shahriar0247/precy/actions/workflows/build.yml"><img src="https://github.com/shahriar0247/precy/actions/workflows/build.yml/badge.svg?branch=main" alt="Desktop build status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-87dfbb?style=flat-square" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/status-0.3%20development-e9c46a?style=flat-square" alt="0.3 development release">
+  <img src="https://img.shields.io/badge/status-0.3.1%20development-e9c46a?style=flat-square" alt="0.3.1 development release">
   <img src="https://img.shields.io/badge/engine-Rust-dea584?style=flat-square&amp;logo=rust" alt="Rust engine">
   <img src="https://img.shields.io/badge/desktop-Tauri%20%2B%20React-70c8d7?style=flat-square" alt="Tauri and React desktop">
 </p>
@@ -17,6 +17,22 @@ Use your laptop's keyboard on your Mac, move the pointer back to Linux, or send 
 
 [![Precy Computers page showing an active input session and a connected Mac](assets/screenshots/computers.png)](assets/screenshots/computers.png)
 <p align="center"><sub>Real Linux desktop build connected to a Mac. Publication-only machine names and addresses are normalized.</sub></p>
+
+<p align="center"><img src="assets/precy.svg" width="96" alt="Precy logo"><br><sub>Created by <strong>Ahmed Shahriar</strong></sub></p>
+
+## What's new in 0.3
+
+- **Crossing you can draw circles with.** A rebuilt crossing engine switches only at a real screen edge, carries your motion across the edge, returns instantly (no lockout), and can hop directly between two clients that touch. On Linux X11 it follows the real accelerated cursor, so fast flicks never miss the edge and slow moves never cross mid-screen.
+- **Nothing leaks back to the host.** While you are on another computer the host cursor is hidden and parked, and scrolling (including high-resolution wheels and touchpads) no longer scrolls the host too.
+- **Low-latency input path.** Pointer updates are sent the instant they happen (not on a timer), network I/O and encryption never block local input, the client blocks on its socket instead of sleep-polling, and display-geometry checks run off the input path. Idle links send only a light keepalive.
+- **Exactly your mouse feel.** Precy copies your libinput settings (speed, acceleration profile, natural scrolling, tapping…) onto its forwarding devices the moment a session starts, so the host pointer never jumps to default sensitivity.
+- **Instant saves.** Saving the layout or changing a computer's options applies live to the running host — no reconnect. Restarted hosts are re-accepted by clients immediately, and input capture recovers automatically from device hot-plug or teardown races.
+- **Input Leap–style options per computer.** Double-click a screen for pointer speed and acceleration, scroll speed, natural/horizontal inversion, key remapping (Ctrl↔⌘, Alt↔⌘, Caps→Ctrl presets), sizing and enable/disable.
+- **Sizing by DPI or millimetres.** Clients advertise their scale factor and physical panel size; one click sizes a screen to match its native pixels, DPI scaling or real-world size.
+- **Switching controls.** Switch delay, double-tap edges, dead corners, edge-gap tolerance, Esc×5 return, and hotkeys: lock pointer (Scroll Lock by default), move to a computer, return home, cycle, send key combos.
+- **Touchpads.** On Linux X11 hosts, one-finger movement, tap-to-click and two-finger scrolling go to the active computer; three- and four-finger swipes can trigger actions (macOS-style preset included).
+- **Follow pointer.** The remote screen opens fullscreen on the host when the pointer crosses to that computer and hides when it returns — a native, Parsec-like feel.
+- **New desktop.** New logo and icons, grouped navigation (Overview, Layout, Remote screen, Files, Input, Keyboard, Clipboard, Connection, Logs, About), an advanced layout editor (right-drag pan, wheel/pinch zoom, two-finger pan, snapping guides, resize handles, fit), drag-and-drop files onto any computer, a live log viewer, per-link round-trip times, and tray residency — closing the window keeps Precy running.
 
 ## Made for a shared desk
 
@@ -40,23 +56,40 @@ Use your laptop's keyboard on your Mac, move the pointer back to Linux, or send 
   </tr>
 </table>
 
-These are native screenshots of the real application. The video scene is generated artwork streamed from a physical Mac display; it contains no personal desktop content and is not a benchmark. [Capture notes and reproducibility](docs/SCREENSHOTS.md).
+Screenshots show the 0.2 interface; 0.3 regrouped the navigation and restyled every page. These are native screenshots of the real application. The video scene is generated artwork streamed from a physical Mac display; it contains no personal desktop content and is not a benchmark. [Capture notes and reproducibility](docs/SCREENSHOTS.md).
 
 ## Get started
 
-1. Install Precy on each computer. In **Settings**, set the same 64-character hexadecimal pairing key on both. Reveal or generate it locally and share it only with trusted peers.
+1. Install Precy on each computer. In **Connection**, set the same 64-character hexadecimal pairing key on both. Reveal or generate it locally and share it only with trusted peers.
 2. Check input permissions and grant the requested OS access.
 3. Choose **Client** on the computer you want to control and start its session.
-4. Choose **Host** on the computer whose keyboard and mouse you want to use. Add a discovered computer or IPv4 address in **Displays**.
-5. Drag its screen beside your local screen, **Save layout**, and start the host. Cross their shared edge to switch control.
+4. Choose **Host** on the computer whose keyboard and mouse you want to use (in **Overview**). Add a discovered computer, or an IPv4 address, in **Layout**.
+5. Drag its screen beside your local screen and **Save layout**. Cross their shared edge to switch control. Double-click the screen for its pointer, scrolling, size and keyboard options; saves apply instantly.
 
-Layout positions use logical desktop coordinates. Offsets determine the shared edge and entry point. Escape five times quickly provides an emergency return. Closing the desktop window or choosing Quit ends its sessions and background services; the Rust engine runs inside the desktop process.
+### Layout editor
 
-**Watch a shared display:** On the sharing computer, open **Displays → Display streaming → Share display**. On Linux (or another viewer), open **Computers** and click **View display** on that computer’s card. You can also enter its address in **Video feed** and click **View display**. The viewer opens in the **Video feed** tab; **Stop viewing** ends video without stopping your input-sharing session. macOS sharing requires Screen Recording permission.
+- **Drag** a screen to move it; edges snap to neighbours with guides (hold **Alt** to disable snapping, or toggle **Snap**).
+- **Drag the corner** to resize keeping its shape (hold **Shift** for free resize), or the right/bottom edge to resize one side.
+- **Right- or middle-drag** pans; **scroll** or **pinch** zooms around the pointer; **two-finger scroll** on a touchpad pans; **Fit** frames everything. The view never re-fits while you edit.
+- **Arrow keys** nudge the selected screen 10 px (Shift: 1 px); **Enter** opens its options.
+
+Screen size is how far your pointer travels across that computer, measured in this computer's pixels — not the remote resolution. Use **Size → Match physical size** for identical real-world pointer speed on both screens.
+
+### Switching, hotkeys and gestures
+
+Open **Input** to set a switch delay, double-tap-to-switch, dead corners and the edge-gap tolerance, and to record hotkeys. Hotkeys run on the host even while the pointer is elsewhere; the default **Scroll Lock** keeps the pointer on its current computer. Gestures map three/four-finger swipes to actions or key combos sent to the active computer. All changes apply live.
+
+Escape five times quickly provides an emergency return (can be disabled in **Input**). Closing the window keeps Precy running in the system tray; click the tray icon to reopen it, use **Return pointer here** to recover the pointer, and **Quit Precy** to stop everything. The Rust engine runs inside the desktop process.
+
+### Logs
+
+**Logs** streams engine events live — connections, crossings, actions, errors — with level filters, search, pause, copy and clear. The same events (minus high-frequency traces) are kept in rotating JSON Lines diagnostics.
+
+**Watch a shared display:** On the sharing computer, open **Layout → Display streaming → Share display**. On the viewer, open **Overview** and click **View screen** on that computer’s card, or enter its address in **Remote screen**. Turn on **Follow pointer** in **Remote screen** to have the client's screen open fullscreen whenever your pointer crosses to it, and hide when you come back. The viewer opens in the **Remote screen** tab; **Stop viewing** ends video without stopping your input-sharing session. macOS sharing requires Screen Recording permission.
 
 ### A workspace-sized video feed
 
-In **Video feed**, choose **Native · fast LAN**, **Balanced · 1440p**, or **Light · 720p**, then start viewing or **Apply stream settings**. You can also set frame rate and bitrate individually. The sharing computer explicitly enables capture and sets the maximum allowed rate/bitrate; viewers can lower quality but cannot remotely enable a stopped share. Source-side scaling currently works with macOS sources; Linux/Windows sources require Native resolution and report unsupported scaling requests.
+In **Remote screen**, choose **Native · fast LAN**, **Balanced · 1440p**, or **Light · 720p**, then start viewing or **Apply stream settings**. You can also set frame rate and bitrate individually. The sharing computer explicitly enables capture and sets the maximum allowed rate/bitrate; viewers can lower quality but cannot remotely enable a stopped share. Source-side scaling currently works with macOS sources; Linux/Windows sources require Native resolution and report unsupported scaling requests.
 
 Resolution presets are bounding boxes: the Mac's 3872×2420 display becomes 1728×1080 inside a 1920×1080 limit. This changes the encoded stream, not the desktop's display mode. Settings are remembered locally.
 
@@ -83,7 +116,7 @@ sh scripts/install-desktop.sh
 
 Linux installs into `~/.local/bin` with a launcher and icon. macOS installs `~/Applications/Precy.app`. Source-built Mac apps are ad-hoc signed; OS permission grants may need confirmation after updates.
 
-For repeatable Mac updates, run `sh scripts/setup-macos-signing.sh` once in the Mac's local Terminal, approve its Keychain/code-signing prompts, then reinstall. The private key stays in your login Keychain; future installs reuse the saved identity. Re-grant permissions once after switching from ad-hoc signing. Settings also exposes this setup when the installed build is ad-hoc signed. An existing signing identity can be selected with `PRECY_SIGN_IDENTITY`.
+For repeatable Mac updates, run `sh scripts/setup-macos-signing.sh` once in the Mac's local Terminal, approve its Keychain/code-signing prompts, then reinstall. The private key stays in your login Keychain; future installs reuse the saved identity. Re-grant permissions once after switching from ad-hoc signing. Connection also exposes this setup when the installed build is ad-hoc signed. An existing signing identity can be selected with `PRECY_SIGN_IDENTITY`.
 
 If Keychain signing is denied over SSH, open `scripts/install-macos-desktop.command` in Terminal on the Mac. This installs the same build using the local signing identity and keeps authorization on that computer.
 
@@ -117,7 +150,7 @@ Installs under `%LOCALAPPDATA%\Programs\Precy` with a Start menu shortcut. Curre
 | Linux Xorg | Session display, input devices and `/dev/uinput` for native capture |
 | Windows | Native hooks/injection and Graphics Capture availability, subject to desktop and administrator policies |
 
-Use **Settings → Input permissions** to check or request access. Streaming has a separate Mac Screen Recording control. If macOS requests Quit & Reopen after a grant, reopen Precy. Wayland grants belong to portal sessions and end when those sessions close.
+Use **Connection → Input permissions** to check or request access. Streaming has a separate Mac Screen Recording control. If macOS requests Quit & Reopen after a grant, reopen Precy. Wayland grants belong to portal sessions and end when those sessions close.
 
 ## Feature status
 
@@ -142,7 +175,7 @@ The first 20-second 3872×2420 generated-pattern baseline presented **30.23 fps*
 
 ### Files
 
-Choose a receiver, then select a file, drop it onto the app, or use **Paste copied files** after copying files in your file manager. Clipboard reads occur only on explicit paste. Use the picker if the desktop denies clipboard access. New picker/paste workflows await live regression.
+Drag files anywhere onto Precy: drop them on a computer card (in **Overview** or **Files**) to send straight to it, or anywhere else to pick a receiver. Multiple files are sent in one go. You can also choose a receiver, then select a file, or use **Paste copied files** after copying files in your file manager. Clipboard reads occur only on explicit paste. Use the picker if the desktop denies clipboard access. New picker/paste workflows await live regression.
 
 Received files go to `Downloads/Precy`, with a 1 GiB limit per regular file. Existing different files are never overwritten. Retry the same source to resume a partial copy. The final filename appears only after SHA-256 verification.
 
@@ -156,7 +189,7 @@ Mac's tested preset uses logical dimensions: 1920×1080 can have a 3840×2160 Hi
 
 ## Clipboard sharing
 
-Clipboard sharing is off by default. In **Settings → Clipboard sharing**, enter
+Clipboard sharing is off by default. In **Clipboard**, enter
 one trusted peer's IPv4 address and enable sharing on **both computers**, using
 the same pairing key. Copy new plain text to share it automatically, or click
 **Share clipboard now** to send the existing clipboard. Text is limited to 1 MiB.
