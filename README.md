@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/shahriar0247/precy/actions/workflows/build.yml"><img src="https://github.com/shahriar0247/precy/actions/workflows/build.yml/badge.svg?branch=main" alt="Desktop build status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-87dfbb?style=flat-square" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/status-0.2%20development-e9c46a?style=flat-square" alt="0.2 development release">
+  <img src="https://img.shields.io/badge/status-0.3%20development-e9c46a?style=flat-square" alt="0.3 development release">
   <img src="https://img.shields.io/badge/engine-Rust-dea584?style=flat-square&amp;logo=rust" alt="Rust engine">
   <img src="https://img.shields.io/badge/desktop-Tauri%20%2B%20React-70c8d7?style=flat-square" alt="Tauri and React desktop">
 </p>

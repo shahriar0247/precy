@@ -1,7 +1,7 @@
 use rdev::{EventType, Key};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
     pub from: Key,
     pub to: Key,

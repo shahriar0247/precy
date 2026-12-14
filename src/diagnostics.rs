@@ -14,7 +14,53 @@ fn path() -> PathBuf {
     super::config_path().with_file_name("diagnostics.jsonl")
 }
 
+static RING: Mutex<std::collections::VecDeque<Value>> = Mutex::new(std::collections::VecDeque::new());
+const RING_SIZE: usize = 2000;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn remember(level: &str, name: &str, details: &Value) {
+    if let Ok(mut ring) = RING.lock() {
+        if ring.len() >= RING_SIZE {
+            ring.pop_front();
+        }
+        ring.push_back(json!({"time_ms": now_ms(), "level": level, "event": name, "details": details}));
+    }
+}
+
+/// High-frequency, memory-only event for the in-app log viewer.
+pub fn trace(name: &str, details: Value) {
+    remember("trace", name, &details);
+}
+
+/// In-memory events since `after_ms`, newest last.
+pub fn logs(after_ms: u64, limit: usize) -> Vec<Value> {
+    let ring = RING.lock().unwrap();
+    let rows: Vec<Value> = ring
+        .iter()
+        .filter(|row| row["time_ms"].as_u64().unwrap_or(0) > after_ms)
+        .cloned()
+        .collect();
+    let skip = rows.len().saturating_sub(limit);
+    rows.into_iter().skip(skip).collect()
+}
+
+pub fn clear_logs() {
+    RING.lock().unwrap().clear();
+}
+
 pub fn event(name: &str, details: Value) {
+    let level = if name.contains("fail") || name == "panic" || name.contains("timed_out") {
+        "error"
+    } else {
+        "info"
+    };
+    remember(level, name, &details);
     let Ok(_guard) = LOCK.try_lock() else { return };
     let path = path();
     if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {

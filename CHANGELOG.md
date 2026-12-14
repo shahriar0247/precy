@@ -2,6 +2,45 @@
 
 Precy is currently a development release. Entries describe the repository state; they do not imply a signed, stable binary release.
 
+## 0.3.0 — 2026-12-14
+
+Created by Ahmed Shahriar.
+
+### Seamless crossing, rebuilt
+
+- New layout-space crossing engine: the pointer only switches at a real screen edge, carries its overshoot across, and returns without the old 180 ms lockout, so fast circles between computers work.
+- Linux X11 capture now reads the compositor's real (accelerated) cursor position. The previous raw-count estimate drifted from the visible cursor, which made fast moves miss the edge and slow moves cross mid-screen.
+- Mouse motion is batched per evdev frame, so diagonal movement arrives together.
+- The host cursor is hidden and parked while another computer has control (X11 pointer grab).
+- High-resolution wheel events no longer leak to the host, so scrolling on a client no longer scrolls the host too.
+- Direct client-to-client switching when two clients touch in the layout.
+- Touchpad support on X11 hosts: one-finger movement, tap-to-click and two-finger scrolling are forwarded while remote; three- and four-finger swipes can run actions.
+- Hot-plugged input devices are grabbed correctly.
+
+### Per-computer options (double-click a screen)
+
+- Pointer speed and acceleration, scroll speed, natural/inverted scrolling, horizontal inversion.
+- Key remapping per computer with presets (Ctrl ↔ ⌘, Alt ↔ ⌘, Caps Lock → Ctrl).
+- Size by native resolution, DPI scaling or physical millimetres, detected automatically from the client.
+- Enable/disable switching, display names, address and port.
+
+### Input switching
+
+- Switch delay, double-tap-to-switch, dead corners, edge gap tolerance, optional Esc×5 return.
+- Hotkeys: move pointer to a computer, return home, cycle, lock pointer (Scroll Lock by default), send key combos.
+- Touchpad gesture bindings with macOS-style presets.
+
+### Desktop
+
+- New logo and icon set used for the app, tray and installers.
+- Reorganized navigation: Overview, Layout, Remote screen, Files, Input, Keyboard, Clipboard, Connection, Logs, About.
+- Advanced layout editor: fixed view while dragging, right/middle-drag panning, wheel and pinch zoom, two-finger pan, edge snapping with guides, resize handles with aspect lock, fit-to-view.
+- Follow pointer: the remote screen opens fullscreen when the pointer crosses to that computer and hides when it returns.
+- Drag and drop files anywhere, or onto a computer to send directly; multiple files at once.
+- Live log viewer with filters, pause, copy and clear.
+- Closing the window keeps Precy running in the tray; tray left-click reopens it and "Return pointer here" is available from the tray.
+- Per-link round-trip time display.
+
 ## 0.2 development checkpoint — 2026-12-01
 
 ### Desktop and daily use

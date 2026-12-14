@@ -100,8 +100,15 @@ async fn viewer_window(
         "fullscreen" => window
             .set_fullscreen(fullscreen)
             .map_err(|error| error.to_string()),
+        "hide" => {
+            if let Some(feed) = app.get_webview_window("feed") {
+                feed.hide().map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
         "open" => {
             if let Some(feed) = app.get_webview_window("feed") {
+                feed.show().map_err(|error| error.to_string())?;
                 feed.set_fullscreen(fullscreen)
                     .map_err(|error| error.to_string())?;
                 return feed.set_focus().map_err(|error| error.to_string());
@@ -111,7 +118,7 @@ async fn viewer_window(
                 "feed",
                 tauri::WebviewUrl::App("index.html?viewer=1".into()),
             )
-            .title("Precy · Video feed")
+            .title("Precy · Remote screen")
             .inner_size(1280.0, 800.0)
             .min_inner_size(480.0, 320.0)
             .fullscreen(fullscreen)
@@ -390,7 +397,7 @@ fn main() {
                             }
                             if (!document.querySelector('.session-actions')) throw Error('Engine-backed connection screen did not load');
                             if (window.__PRECY_VIDEO_CHECK_HOST__) {
-                                [...document.querySelectorAll('nav button')].find(button => button.textContent === 'Video feed').click();
+                                [...document.querySelectorAll('nav button')].find(button => button.textContent.endsWith('Remote screen')).click();
                                 await wait(200);
                                 if(window.__PRECY_VIDEO_BENCHMARK__ || window.__PRECY_FEED_CHECK__) {
                                     await choose('Stream resolution',window.__PRECY_SCALED_BENCHMARK__?'1920x1080':'native');
@@ -463,14 +470,14 @@ fn main() {
                                 await window.__TAURI_INTERNALS__.invoke('ui_check_result',{passed:true,message:'Encrypted remote video decoded and drawn: '+JSON.stringify(rendered)});
                                 return;
                             }
-                            for (const name of ['Displays', 'Video feed', 'Files', 'Settings', 'Computers']) {
-                                const button = [...document.querySelectorAll('nav button')].find(button => button.textContent === name);
+                            for (const name of ['Layout', 'Remote screen', 'Files', 'Input', 'Logs', 'Keyboard', 'Overview']) {
+                                const button = [...document.querySelectorAll('nav button')].find(button => button.textContent.endsWith(name));
                                 if (!button) throw Error('Missing navigation: ' + name);
                                 button.click();
                                 await wait(100);
                                 if (document.querySelector('h1')?.textContent !== name) throw Error('Navigation failed: ' + name);
                             }
-                            [...document.querySelectorAll('nav button')].find(button => button.textContent === 'Settings').click();
+                            [...document.querySelectorAll('nav button')].find(button => button.textContent.endsWith('Keyboard')).click();
                             await wait(100);
                             const original = await window.__TAURI_INTERNALS__.invoke('control', {command:'status', arguments:{}});
                             if (!original.running) {
@@ -533,8 +540,15 @@ fn main() {
                 if matches!(event, tauri::WindowEvent::Destroyed) { let _=window.app_handle().emit("viewer-return",()); }
                 return;
             }
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                let _ = control_sync("quit".into(), json!({}));
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Closing the window keeps Precy running in the tray. Use the
+                // tray menu's Quit to stop the engine.
+                if window.label() == "main" && std::env::var_os("PRECY_QUIT_ON_CLOSE").is_none() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    let _ = control_sync("quit".into(), json!({}));
+                }
             }
         })
         .run(tauri::generate_context!())
@@ -577,6 +591,30 @@ impl ksni::Tray for LinuxTray {
     fn icon_name(&self) -> String {
         "app.precy.kvm".into()
     }
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        let rgba = include_bytes!("../../../assets/precy.rgba");
+        let size = ((rgba.len() / 4) as f64).sqrt() as i32;
+        // StatusNotifierItem expects ARGB32 in network byte order.
+        let data = rgba
+            .chunks_exact(4)
+            .flat_map(|pixel| [pixel[3], pixel[0], pixel[1], pixel[2]])
+            .collect();
+        vec![ksni::Icon { width: size, height: size, data }]
+    }
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: "Precy virtual KVM".into(),
+            description: "Running in the background".into(),
+            ..Default::default()
+        }
+    }
+    fn activate(&mut self, _x: i32, _y: i32) {
+        if let Some(window) = self.0.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::StandardItem;
         vec![
@@ -592,6 +630,15 @@ impl ksni::Tray for LinuxTray {
                 ..Default::default()
             }
             .into(),
+            StandardItem {
+                label: "Return pointer here".into(),
+                activate: Box::new(|_: &mut Self| {
+                    let _ = control_sync("go_home".into(), json!({}));
+                }),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
             StandardItem {
                 label: "Quit Precy".into(),
                 activate: Box::new(|tray: &mut Self| {

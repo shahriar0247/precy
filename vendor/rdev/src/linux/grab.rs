@@ -315,97 +315,286 @@ where
     grab_while(callback, || true)
 }
 
+/// Pseudo key codes reported for multi-finger touchpad swipes:
+/// `Key::Unknown(GESTURE_BASE + fingers * 10 + direction)` where direction is
+/// 0 left, 1 right, 2 up, 3 down. A press is immediately followed by a release.
+pub const GESTURE_BASE: u32 = 0x20000;
+
+#[derive(Default)]
+struct Frame {
+    events: Vec<InputEvent>,
+    motion: Vec<InputEvent>,
+    wheel: Vec<InputEvent>,
+    dx: i64,
+    dy: i64,
+    wheel_x: i64,
+    wheel_y: i64,
+    fingers: u8,
+    touch: Option<(i32, i32)>,
+    gesture_origin: Option<(i32, i32)>,
+    gesture_fired: bool,
+    range: (f64, f64),
+}
+
+fn key_code(event: &InputEvent) -> Option<&EV_KEY> {
+    match &event.event_code {
+        EventCode::EV_KEY(key) => Some(key),
+        _ => None,
+    }
+}
+
 pub fn grab_while<T>(callback: T, running: impl Fn() -> bool) -> Result<(), GrabError>
 where
     T: Fn(Event) -> Option<Event> + 'static,
 {
     let mut kb = Keyboard::new().ok_or(GrabError::KeyboardError)?;
     let display = Display::new().ok_or(GrabError::MissingDisplayError)?;
-    let (width, height) = display.get_size().ok_or(GrabError::MissingDisplayError)?;
-    let (current_x, current_y) = display
-        .get_mouse_pos()
-        .ok_or(GrabError::MissingDisplayError)?;
-    let mut x = current_x as f64;
-    let mut y = current_y as f64;
-    let w = width as f64;
-    let h = height as f64;
-    filter_map_events(|event| {
-        if let Some(position) = crate::GRAB_WARP.with(|value| value.take()) {
-            (x, y) = position;
-        }
-        let event_type = match evdev_event_to_rdev_event(&event, &mut x, &mut y, w, h) {
-            Some(rdev_event) => rdev_event,
-            // If we can't convert event, simulate it
-            None => return (Some(event), GrabStatus::Continue),
-        };
+    display.get_size().ok_or(GrabError::MissingDisplayError)?;
+    let mut frames: std::collections::HashMap<usize, Frame> = Default::default();
+    let emit = |event_type: EventType, kb: &mut Keyboard| -> bool {
         let name = kb.add(&event_type);
-        let rdev_event = Event {
+        callback(Event {
             time: SystemTime::now(),
             name,
             event_type,
-        };
-        if callback(rdev_event).is_some() {
-            (Some(event), GrabStatus::Continue)
-        } else {
-            // callback returns None, swallow the event
-            (None, GrabStatus::Continue)
-        }
-    }, running)?;
+        })
+        .is_some()
+    };
+    filter_map_events(
+        |device: &Device, index, event| {
+            let frame = frames.entry(index).or_insert_with(|| {
+                let span = |code| {
+                    device
+                        .abs_info(&code)
+                        .map(|info| (info.maximum - info.minimum).max(1) as f64)
+                        .unwrap_or(1000.0)
+                };
+                Frame {
+                    range: (
+                        span(EventCode::EV_ABS(evdev_rs::enums::EV_ABS::ABS_X)),
+                        span(EventCode::EV_ABS(evdev_rs::enums::EV_ABS::ABS_Y)),
+                    ),
+                    ..Default::default()
+                }
+            });
+            match &event.event_code {
+                EventCode::EV_REL(EV_REL::REL_X) => {
+                    frame.dx += event.value as i64;
+                    frame.motion.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_REL(EV_REL::REL_Y) => {
+                    frame.dy += event.value as i64;
+                    frame.motion.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_REL(EV_REL::REL_WHEEL) => {
+                    frame.wheel_y += event.value as i64;
+                    frame.wheel.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_REL(EV_REL::REL_HWHEEL) => {
+                    frame.wheel_x += event.value as i64;
+                    frame.wheel.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_REL(EV_REL::REL_WHEEL_HI_RES)
+                | EventCode::EV_REL(EV_REL::REL_HWHEEL_HI_RES) => {
+                    // High-resolution wheel steps travel with (and are decided
+                    // together with) the legacy notches. Applications that use
+                    // them would otherwise scroll the host while the pointer
+                    // is on another computer.
+                    frame.wheel.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_ABS(evdev_rs::enums::EV_ABS::ABS_X) => {
+                    frame.touch = Some((event.value, frame.touch.map_or(0, |t| t.1)));
+                    frame.events.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_ABS(evdev_rs::enums::EV_ABS::ABS_Y) => {
+                    frame.touch = Some((frame.touch.map_or(0, |t| t.0), event.value));
+                    frame.events.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_KEY(key)
+                    if evdev_key_to_rdev_button(key).is_some()
+                        || evdev_key_to_rdev_key(key).is_some() =>
+                {
+                    let mut x = 0.0;
+                    let mut y = 0.0;
+                    match evdev_event_to_rdev_event(&event, &mut x, &mut y, 1.0, 1.0) {
+                        Some(event_type) if event.value == 2 => {
+                            // Auto-repeat: forward only if the press was forwarded.
+                            if emit(event_type, &mut kb) {
+                                vec![event]
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        Some(event_type) => {
+                            if emit(event_type, &mut kb) {
+                                vec![event]
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        None => vec![event],
+                    }
+                }
+                EventCode::EV_KEY(_) => {
+                    if let Some(key) = key_code(&event) {
+                        let fingers = match key {
+                            EV_KEY::BTN_TOOL_TRIPLETAP => Some(3),
+                            EV_KEY::BTN_TOOL_QUADTAP => Some(4),
+                            EV_KEY::BTN_TOOL_QUINTTAP => Some(5),
+                            _ => None,
+                        };
+                        if let Some(count) = fingers {
+                            if event.value != 0 {
+                                frame.fingers = count;
+                                frame.gesture_origin = None;
+                                frame.gesture_fired = false;
+                            } else if frame.fingers == count {
+                                frame.fingers = 0;
+                            }
+                        }
+                    }
+                    frame.events.push(event);
+                    Vec::new()
+                }
+                EventCode::EV_SYN(evdev_rs::enums::EV_SYN::SYN_REPORT) => {
+                    let mut out = Vec::new();
+                    if frame.dx != 0 || frame.dy != 0 {
+                        // Report the compositor's real (accelerated) cursor
+                        // position. Edge detection must agree with what the
+                        // user sees, not with a raw-count estimate.
+                        let (x, y) = display
+                            .get_mouse_pos()
+                            .map(|(x, y)| (x as f64, y as f64))
+                            .unwrap_or((0.0, 0.0));
+                        crate::GRAB_DELTA.with(|value| {
+                            value.set((frame.dx as f64, frame.dy as f64))
+                        });
+                        if emit(EventType::MouseMove { x, y }, &mut kb) {
+                            out.append(&mut frame.motion);
+                        }
+                    }
+                    if !frame.wheel.is_empty() {
+                        let wheel = EventType::Wheel {
+                            delta_x: frame.wheel_x,
+                            delta_y: frame.wheel_y,
+                        };
+                        if emit(wheel, &mut kb) {
+                            out.append(&mut frame.wheel);
+                        }
+                    }
+                    if frame.fingers >= 3 {
+                        if let Some(point) = frame.touch {
+                            let origin = *frame.gesture_origin.get_or_insert(point);
+                            let dx = (point.0 - origin.0) as f64 / frame.range.0;
+                            let dy = (point.1 - origin.1) as f64 / frame.range.1;
+                            if !frame.gesture_fired && (dx.abs() > 0.12 || dy.abs() > 0.12) {
+                                frame.gesture_fired = true;
+                                let direction = if dx.abs() >= dy.abs() {
+                                    if dx < 0.0 { 0 } else { 1 }
+                                } else if dy < 0.0 {
+                                    2
+                                } else {
+                                    3
+                                };
+                                let key = Key::Unknown(
+                                    GESTURE_BASE + frame.fingers.min(4) as u32 * 10 + direction,
+                                );
+                                emit(EventType::KeyPress(key), &mut kb);
+                                emit(EventType::KeyRelease(key), &mut kb);
+                            }
+                        }
+                    }
+                    out.append(&mut frame.events);
+                    frame.motion.clear();
+                    frame.wheel.clear();
+                    frame.dx = 0;
+                    frame.dy = 0;
+                    frame.wheel_x = 0;
+                    frame.wheel_y = 0;
+                    out.push(event);
+                    out
+                }
+                _ => {
+                    frame.events.push(event);
+                    Vec::new()
+                }
+            }
+        },
+        running,
+    )?;
     Ok(())
 }
 
 pub fn filter_map_events<F>(mut func: F, running: impl Fn() -> bool) -> io::Result<()>
 where
-    F: FnMut(InputEvent) -> (Option<InputEvent>, GrabStatus),
+    F: FnMut(&Device, usize, InputEvent) -> Vec<InputEvent>,
 {
-    let (epoll_fd, mut devices, output_devices) = setup_devices()?;
+    let (epoll_fd, mut devices, mut output_devices) = setup_devices()?;
     let mut inotify = setup_inotify(epoll_fd, &devices)?;
 
-    //grab devices
     devices
         .iter_mut()
         .try_for_each(|device| device.grab(evdev_rs::GrabMode::Grab))?;
 
-    // create buffer for epoll to fill
-    let mut epoll_buffer = [epoll::Event::new(epoll::Events::empty(), 0); 4];
+    let mut epoll_buffer = [epoll::Event::new(epoll::Events::empty(), 0); 8];
     let mut inotify_buffer = vec![0_u8; 4096];
-    'event_loop: while running() {
+    while running() {
         let num_events = epoll::wait(epoll_fd, 100, &mut epoll_buffer)?;
-
-        //map and simulate events, dealing with
         'events: for event in &epoll_buffer[0..num_events] {
-            // new device file created
             if event.data == INOTIFY_DATA {
                 for event in inotify.read_events(&mut inotify_buffer)? {
-                    assert!(
-                        event.mask.contains(inotify::EventMask::CREATE),
-                        "inotify is listening for events other than file creation"
-                    );
-                    add_device_to_epoll_from_inotify_event(epoll_fd, event, &mut devices)?;
+                    if add_device_to_epoll_from_inotify_event(
+                        epoll_fd,
+                        event,
+                        &mut devices,
+                        &mut output_devices,
+                    )
+                    .is_err()
+                    {
+                        // Not every node under /dev/input is an evdev device.
+                    }
                 }
             } else {
-                // Input device recieved event
                 let device_idx = event.data as usize;
-                let device = devices.get(device_idx).unwrap();
+                let Some(device) = devices.get(device_idx) else {
+                    continue;
+                };
                 while device.has_event_pending() {
-                    //TODO: deal with EV_SYN::SYN_DROPPED
-                    let (_, event) = match device.next_event(evdev_rs::ReadFlag::NORMAL) {
+                    let (status, event) = match device.next_event(evdev_rs::ReadFlag::NORMAL) {
                         Ok(event) => event,
+                        Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => break,
                         Err(_) => {
-                            let device_fd = device.fd().unwrap().into_raw_fd();
-                            let empty_event = epoll::Event::new(epoll::Events::empty(), 0);
-                            epoll::ctl(epoll_fd, EPOLL_CTL_DEL, device_fd, empty_event)?;
+                            if let Some(fd) = device.fd() {
+                                let empty_event = epoll::Event::new(epoll::Events::empty(), 0);
+                                let _ = epoll::ctl(
+                                    epoll_fd,
+                                    EPOLL_CTL_DEL,
+                                    fd.into_raw_fd(),
+                                    empty_event,
+                                );
+                            }
                             continue 'events;
                         }
                     };
-                    let (event, grab_status) = func(event);
-
-                    if let (Some(event), Some(out_device)) = (event, output_devices.get(device_idx))
-                    {
-                        out_device.write_event(&event)?;
+                    if status == evdev_rs::ReadStatus::Sync {
+                        // The kernel dropped events. Pass the resync through
+                        // untouched so the compositor recovers its state.
+                        if let Some(out_device) = output_devices.get(device_idx) {
+                            out_device.write_event(&event)?;
+                        }
+                        continue;
                     }
-                    if grab_status == GrabStatus::Stop {
-                        break 'event_loop;
+                    for event in func(device, device_idx, event) {
+                        if let Some(out_device) = output_devices.get(device_idx) {
+                            out_device.write_event(&event)?;
+                        }
                     }
                 }
             }
@@ -413,7 +602,6 @@ where
     }
 
     for device in devices.iter_mut() {
-        //ungrab devices, ignore errors
         device.grab(evdev_rs::GrabMode::Ungrab).ok();
     }
 
@@ -428,6 +616,7 @@ const EPOLLIN: epoll::Events = epoll::Events::EPOLLIN;
 /// Whether to continue grabbing events or to stop
 /// Used in `filter_map_events` (and others)
 #[derive(Debug, Eq, PartialEq, Hash)]
+#[allow(dead_code)]
 pub enum GrabStatus {
     /// Stop grabbing
     Continue,
@@ -495,16 +684,43 @@ fn add_device_to_epoll_from_inotify_event(
     epoll_fd: RawFd,
     event: inotify::Event<&OsStr>,
     devices: &mut Vec<Device>,
+    outputs: &mut Vec<UInputDevice>,
 ) -> io::Result<()> {
+    let Some(name) = event.name else {
+        return Ok(());
+    };
+    if !name.as_bytes().starts_with(b"event") {
+        return Ok(());
+    }
     let mut device_path = OsString::from(DEV_PATH);
     device_path.push(OsString::from("/"));
-    device_path.push(event.name.unwrap());
-    // new plug events
-    let file = File::open(device_path)?;
+    device_path.push(name);
+    // Our own uinput clones appear here too; never grab them.
+    if outputs
+        .iter()
+        .any(|output| output.devnode().is_some_and(|node| OsStr::new(node) == device_path))
+    {
+        return Ok(());
+    }
+    // udev applies permissions shortly after the node appears.
+    let mut file = None;
+    for _ in 0..20 {
+        match File::open(&device_path) {
+            Ok(opened) => {
+                file = Some(opened);
+                break;
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+        }
+    }
+    let file = file.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "device"))?;
     let fd = file.as_raw_fd();
-    let device = Device::new_from_fd(file)?;
+    let mut device = Device::new_from_fd(file)?;
+    let output = UInputDevice::create_from_device(&device)?;
+    device.grab(evdev_rs::GrabMode::Grab)?;
     let event = epoll::Event::new(EPOLLIN, devices.len() as u64);
     devices.push(device);
+    outputs.push(output);
     epoll::ctl(epoll_fd, EPOLL_CTL_ADD, fd, event)?;
     Ok(())
 }

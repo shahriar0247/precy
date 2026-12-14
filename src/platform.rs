@@ -339,15 +339,99 @@ pub fn needs_anchor() -> bool {
     cfg!(target_os = "windows")
 }
 
-pub fn relative_motion(x: f64, y: f64, previous: (f64, f64), anchor: (f64, f64)) -> (f64, f64) {
+/// Pointer movement for one native motion event.
+pub fn motion_delta(
+    x: f64,
+    y: f64,
+    previous: (f64, f64),
+    anchor: Option<(f64, f64)>,
+) -> (f64, f64) {
     let _ = (x, y, previous, anchor);
     #[cfg(target_os = "windows")]
     {
-        (x - anchor.0, y - anchor.1)
+        match anchor {
+            Some(anchor) => (x - anchor.0, y - anchor.1),
+            None => (x - previous.0, y - previous.1),
+        }
     }
     #[cfg(not(target_os = "windows"))]
     {
         rdev::grab_delta()
+    }
+}
+
+/// Whether native motion deltas bypass the OS pointer acceleration.
+pub fn raw_motion() -> bool {
+    cfg!(target_os = "linux")
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub enum RemotePointer {
+    Motion(f64, f64),
+    Wheel(i64, i64),
+    Button(rdev::Button, bool),
+}
+
+pub fn remote_pointer_sink(sink: Option<Box<dyn Fn(RemotePointer) + Send>>) {
+    #[cfg(target_os = "linux")]
+    if !wayland() {
+        crate::x11_pointer::set_sink(sink.map(|sink| {
+            Box::new(move |event| {
+                sink(match event {
+                    crate::x11_pointer::Event::Motion(x, y) => RemotePointer::Motion(x, y),
+                    crate::x11_pointer::Event::Wheel(x, y) => RemotePointer::Wheel(x, y),
+                    crate::x11_pointer::Event::Button(button, pressed) => {
+                        RemotePointer::Button(button, pressed)
+                    }
+                })
+            }) as Box<dyn Fn(crate::x11_pointer::Event) + Send>
+        }));
+        return;
+    }
+    let _ = sink;
+}
+
+/// Control moved to another computer: park and hide the local cursor.
+pub fn remote_begin(anchor: (f64, f64)) {
+    #[cfg(target_os = "linux")]
+    if !wayland() && crate::x11_pointer::grab(anchor) {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            fn CGDisplayHideCursor(display: u32) -> i32;
+        }
+        CGDisplayHideCursor(0);
+    }
+    warp(anchor.0, anchor.1);
+}
+
+/// Control returned: show the local cursor at `position`.
+pub fn remote_end(position: (f64, f64)) {
+    #[cfg(target_os = "linux")]
+    if !wayland() && crate::x11_pointer::release(Some(position)) {
+        rdev::reset_grab_position(position.0, position.1);
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            fn CGDisplayShowCursor(display: u32) -> i32;
+        }
+        CGDisplayShowCursor(0);
+    }
+    warp(position.0, position.1);
+}
+
+/// Make sure no grab outlives a stopped session.
+pub fn remote_end_now() {
+    #[cfg(target_os = "linux")]
+    if !wayland() {
+        crate::x11_pointer::release(None);
+        crate::x11_pointer::set_sink(None);
     }
 }
 
@@ -605,4 +689,115 @@ mod tests {
         );
         assert_eq!(media_key(Key::Unknown(0x10000)), Some(enigo::Key::VolumeUp));
     }
+}
+
+fn display_metrics() -> (Option<(f64, f64)>, f64) {
+    static METRICS: std::sync::OnceLock<(Option<(f64, f64)>, f64)> = std::sync::OnceLock::new();
+    *METRICS.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        unsafe {
+            use x11::xlib;
+            let display = xlib::XOpenDisplay(std::ptr::null());
+            if display.is_null() {
+                return (None, 1.0);
+            }
+            let screen = xlib::XDefaultScreen(display);
+            let mm = (
+                xlib::XDisplayWidthMM(display, screen) as f64,
+                xlib::XDisplayHeightMM(display, screen) as f64,
+            );
+            let px = (
+                xlib::XDisplayWidth(display, screen) as f64,
+                xlib::XDisplayHeight(display, screen) as f64,
+            );
+            let resource = xlib::XGetDefault(display, c"Xft".as_ptr(), c"dpi".as_ptr());
+            let dpi = if resource.is_null() {
+                None
+            } else {
+                std::ffi::CStr::from_ptr(resource)
+                    .to_str()
+                    .ok()
+                    .and_then(|value| value.parse::<f64>().ok())
+            };
+            xlib::XCloseDisplay(display);
+            // X servers commonly invent a 96 DPI size. Treat that as unknown.
+            let invented = mm.0 > 0.0 && (px.0 / (mm.0 / 25.4) - 96.0).abs() < 0.6;
+            let physical = (mm.0 > 0.0 && mm.1 > 0.0 && !invented)
+                .then_some(mm)
+                .or_else(|| xrandr_primary_mm(px));
+            (physical, dpi.map_or(1.0, |dpi| (dpi / 96.0).clamp(0.5, 4.0)))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use core_graphics::display::CGDisplay;
+            let main = CGDisplay::main();
+            let size = main.screen_size();
+            let scale = main
+                .display_mode()
+                .map(|mode| mode.pixel_width() as f64 / mode.width().max(1) as f64)
+                .unwrap_or(1.0);
+            (
+                (size.width > 0.0 && size.height > 0.0).then_some((size.width, size.height)),
+                scale,
+            )
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows::Win32::Graphics::Gdi::{
+                GetDC, GetDeviceCaps, ReleaseDC, HORZSIZE, LOGPIXELSX, VERTSIZE,
+            };
+            let dc = GetDC(None);
+            let mm = (
+                GetDeviceCaps(Some(dc), HORZSIZE) as f64,
+                GetDeviceCaps(Some(dc), VERTSIZE) as f64,
+            );
+            let dpi = GetDeviceCaps(Some(dc), LOGPIXELSX) as f64;
+            ReleaseDC(None, dc);
+            (
+                (mm.0 > 0.0 && mm.1 > 0.0).then_some(mm),
+                if dpi > 0.0 { dpi / 96.0 } else { 1.0 },
+            )
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            (None, 1.0)
+        }
+    })
+}
+
+/// Physical size of the main display in millimetres, when the OS knows it.
+pub fn physical_size() -> Option<(f64, f64)> {
+    display_metrics().0
+}
+
+/// Desktop scale factor (1.0 = 96 DPI / non-Retina).
+pub fn display_scale() -> f64 {
+    display_metrics().1
+}
+
+/// Physical size of the primary output from `xrandr`, scaled to the whole
+/// root window when several monitors share it.
+#[cfg(target_os = "linux")]
+fn xrandr_primary_mm(root: (f64, f64)) -> Option<(f64, f64)> {
+    let output = std::process::Command::new("xrandr")
+        .arg("--query")
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .lines()
+        .find(|line| line.contains(" connected primary"))
+        .or_else(|| text.lines().find(|line| line.contains(" connected")))?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let mm = |word: &str| word.strip_suffix("mm")?.parse::<f64>().ok();
+    let index = words.iter().position(|word| *word == "x" )?;
+    let (w, h) = (mm(words.get(index.checked_sub(1)?)?)?, mm(words.get(index + 1)?)?);
+    let mode = words
+        .iter()
+        .find_map(|word| {
+            let (size, _) = word.split_once('+')?;
+            let (x, y) = size.split_once('x')?;
+            Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))
+        })?;
+    (w > 0.0 && h > 0.0).then(|| (w * root.0 / mode.0, h * root.1 / mode.1))
 }

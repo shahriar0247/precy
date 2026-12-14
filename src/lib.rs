@@ -22,6 +22,8 @@ mod virtual_display;
 #[cfg(target_os = "linux")]
 mod wayland_inject;
 mod wire;
+#[cfg(target_os = "linux")]
+mod x11_pointer;
 
 use eframe::egui::{self, Color32, Frame, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use layout::Screen;
@@ -44,6 +46,7 @@ struct Config {
     screens: Vec<Screen>,
     shortcuts: shortcuts::Profile,
     shortcut_rules: Vec<shortcuts::Rule>,
+    switching: layout::Switching,
     #[serde(flatten)]
     extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
@@ -58,6 +61,7 @@ impl Default for Config {
             screens: Vec::new(),
             shortcuts: shortcuts::Profile::default(),
             shortcut_rules: Vec::new(),
+            switching: Default::default(),
             extra: Default::default(),
         }
     }
@@ -112,6 +116,10 @@ struct Discovered {
     port: u16,
     width: f64,
     height: f64,
+    /// Physical panel size in millimetres, when the client reports it.
+    mm: Option<(f64, f64)>,
+    scale: Option<f64>,
+    platform: Option<String>,
 }
 
 #[derive(PartialEq)]
@@ -285,7 +293,13 @@ impl App {
                         (screen, address)
                     })
                     .collect();
-                Some(engine::host(screens, key, self.size, self.config.mouse_hz))
+                Some(engine::host(
+                    screens,
+                    key,
+                    self.size,
+                    self.config.mouse_hz,
+                    self.config.switching.clone(),
+                ))
             }
         };
     }
@@ -316,6 +330,7 @@ impl App {
             y,
             w,
             h,
+            options: Default::default(),
         });
         self.selected = Some(self.config.screens.len() - 1);
         self.save();
@@ -712,6 +727,16 @@ impl App {
                                     port: info.get_port(),
                                     width: measure("w", 1920),
                                     height: measure("h", 1080),
+                                    mm: info
+                                        .get_property_val_str("mmw")
+                                        .zip(info.get_property_val_str("mmh"))
+                                        .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
+                                        .filter(|(w, h)| (50.0..=3000.0).contains(w) && (30.0..=3000.0).contains(h)),
+                                    scale: info
+                                        .get_property_val_str("scale")
+                                        .and_then(|value| value.parse::<f64>().ok())
+                                        .filter(|value| (0.5..=4.0).contains(value)),
+                                    platform: info.get_property_val_str("os").map(str::to_owned),
                                 },
                             );
                         }
@@ -759,7 +784,10 @@ impl App {
                 "role": match self.role { Role::Host => "host", Role::Client => "client", Role::Choose => "choose" },
                 "status": self.worker.as_ref().map(|worker| worker.status.lock().unwrap().clone()),
                 "permissions": self.permission,
-                "local_display": {"w":self.size.0,"h":self.size.1},
+                "local_display": {"w":self.size.0,"h":self.size.1,"mm":platform::physical_size(),"scale":platform::display_scale()},
+                "author": "Ahmed Shahriar",
+                "switching": self.config.switching,
+                "focus": self.worker.as_ref().map(|worker| worker.focus.lock().unwrap().clone()),
                 "screens": self.config.screens,
                 "discovered": self.discovered.values().collect::<Vec<_>>(),
                 "video":self.video.as_ref().map(video::Service::status),
@@ -844,6 +872,59 @@ impl App {
                 json!({"status":self.permission,"process":"gui"})
             }
             "layout" => json!({"screens":self.config.screens}),
+            "focus" => json!({
+                "running": self.worker.is_some(),
+                "role": match self.role { Role::Host => "host", Role::Client => "client", Role::Choose => "choose" },
+                "focus": self.worker.as_ref().map(|worker| worker.focus.lock().unwrap().clone()),
+            }),
+            "go_home" | "input_action" => {
+                let action = if command == "go_home" {
+                    layout::Action::Home
+                } else {
+                    match serde_json::from_value::<layout::Action>(arguments["action"].clone()) {
+                        Ok(action) => action,
+                        Err(_) => return json!({"error":"Invalid input action"}),
+                    }
+                };
+                match &self.worker {
+                    Some(worker) if self.role == Role::Host => {
+                        worker.actions.lock().unwrap().push(action);
+                        json!({"queued":true})
+                    }
+                    _ => json!({"error":"Start this computer as the host first"}),
+                }
+            }
+            "logs" => {
+                let after = arguments["after"].as_u64().unwrap_or(0);
+                let limit = arguments["limit"].as_u64().unwrap_or(500).min(2000) as usize;
+                json!({"logs": diagnostics::logs(after, limit)})
+            }
+            "clear_logs" => {
+                diagnostics::clear_logs();
+                json!({"cleared": true})
+            }
+            "set_switching" => {
+                let Ok(switching) = serde_json::from_value::<layout::Switching>(arguments.clone())
+                else {
+                    return json!({"error":"Invalid switching options"});
+                };
+                if !switching.valid() {
+                    return json!({"error":"Switching options are out of range"});
+                }
+                let mut changed = self.config.clone();
+                changed.switching = switching;
+                if let Err(error) = changed.save() {
+                    return json!({"error":error.to_string()});
+                }
+                self.config = changed;
+                let restart = self.worker.is_some() && self.role == Role::Host;
+                if restart {
+                    self.worker = None;
+                    self.start();
+                }
+                diagnostics::event("switching.updated", json!({"restarted": restart}));
+                json!({"saved":true,"restarted":restart})
+            }
             "pairing_key" => json!({"key":self.config.key}),
             "viewer_control_start" => {
                 if self.worker.is_some() {
@@ -1176,6 +1257,7 @@ impl App {
                             || !(100.0..=16384.0).contains(&screen.h)
                             || screen.x.abs() > 65536.0
                             || screen.y.abs() > 65536.0
+                            || !screen.options.valid()
                     })
                 {
                     return json!({"error":"Invalid screen dimensions, address or port"});

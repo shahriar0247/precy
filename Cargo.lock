@@ -2654,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "precy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ashpd",
  "cc",
@@ -2685,6 +2685,7 @@ dependencies = [
  "tray-icon",
  "url",
  "windows 0.62.2",
+ "x11",
 ]
 
 [[package]]
