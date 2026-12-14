@@ -839,11 +839,13 @@ fn setup_devices() -> io::Result<(RawFd, Vec<Device>, Vec<UInputDevice>)> {
         // A device can vanish between listing and opening (for example the
         // virtual clones of a session that is shutting down). Skip it rather
         // than failing the whole grab.
+        // Take the raw fd before the Device owns the file. evdev_rs'
+        // `Device::fd()` returns an owning File, so dropping it would close
+        // the device fd (EBADF on the next read or epoll call).
+        let fd = file.as_raw_fd();
         let Ok(device) = Device::new_from_fd(file) else { continue };
         let Ok(output) = UInputDevice::create_from_device(&device) else { continue };
         register_clone(&path, &output);
-        let fd = device.fd().map(|file| file.as_raw_fd());
-        let Some(fd) = fd else { continue };
         let event = epoll::Event::new(EPOLLIN, devices.len() as u64);
         if epoll::ctl(epoll_fd, EPOLL_CTL_ADD, fd, event).is_err() {
             continue;

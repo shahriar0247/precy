@@ -2,6 +2,11 @@
 
 Precy is currently a development release. Entries describe the repository state; they do not imply a signed, stable binary release.
 
+## 0.3.2 — 2026-12-14
+
+### Fixes
+- Linux: crossing to another computer no longer fails with "Bad file descriptor (os error 9)". Input capture closed each device's file descriptor while setting up the grab, so the first read after a crossing failed and capture kept restarting.
+
 ## 0.3.1 — 2026-12-14
 
 ### Latency and feel

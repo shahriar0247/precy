@@ -4026,7 +4026,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "precy"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ashpd",
  "cc",
@@ -4062,7 +4062,7 @@ dependencies = [
 
 [[package]]
 name = "precy-desktop"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cairo-rs",
  "directories",
