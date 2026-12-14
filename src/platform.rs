@@ -783,21 +783,32 @@ fn xrandr_primary_mm(root: (f64, f64)) -> Option<(f64, f64)> {
         .arg("--query")
         .output()
         .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    parse_xrandr_mm(&String::from_utf8_lossy(&output.stdout), root)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_xrandr_mm(text: &str, root: (f64, f64)) -> Option<(f64, f64)> {
     let line = text
         .lines()
         .find(|line| line.contains(" connected primary"))
         .or_else(|| text.lines().find(|line| line.contains(" connected")))?;
     let words: Vec<&str> = line.split_whitespace().collect();
     let mm = |word: &str| word.strip_suffix("mm")?.parse::<f64>().ok();
-    let index = words.iter().position(|word| *word == "x" )?;
-    let (w, h) = (mm(words.get(index.checked_sub(1)?)?)?, mm(words.get(index + 1)?)?);
-    let mode = words
-        .iter()
-        .find_map(|word| {
-            let (size, _) = word.split_once('+')?;
-            let (x, y) = size.split_once('x')?;
-            Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))
-        })?;
+    let (w, h) = words
+        .windows(3)
+        .find_map(|window| (window[1] == "x").then(|| Some((mm(window[0])?, mm(window[2])?))).flatten())?;
+    let mode = words.iter().find_map(|word| {
+        let (size, _) = word.split_once('+')?;
+        let (x, y) = size.split_once('x')?;
+        Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))
+    })?;
     (w > 0.0 && h > 0.0).then(|| (w * root.0 / mode.0, h * root.1 / mode.1))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn xrandr_physical_size_skips_rotation_words() {
+    let text = "Screen 0: minimum 320 x 200\neDP-1 connected primary 1920x1200+0+0 (normal left inverted right x axis y axis) 301mm x 188mm\n";
+    assert_eq!(parse_xrandr_mm(text, (1920.0, 1200.0)), Some((301.0, 188.0)));
+    assert_eq!(parse_xrandr_mm(text, (3840.0, 1200.0)), Some((602.0, 188.0)));
 }
